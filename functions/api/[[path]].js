@@ -91,11 +91,14 @@ export async function onRequest(context) {
       const tokenHash = await sha256(token);
       const timestamp = nowISO();
       try {
-        // D1 batch is transactional: a failed session insert must not leave an account.
+        // Decide the first-user role inside the INSERT, never from a separate count.
+        // D1 serializes writers and this batch is atomic: concurrent registrations
+        // cannot both bootstrap admins, and a failed session insert rolls back the user.
         await db.batch([
           db.prepare('DELETE FROM sessions WHERE expires_at <= ?').bind(nowSeconds()),
-          db.prepare(`INSERT INTO users (email, name, password_hash, password_salt, password_iterations, created_at)
-            VALUES (?, ?, ?, ?, ?, ?)`).bind(email, name, passwordHash, salt, PBKDF2_ITERATIONS, timestamp),
+          db.prepare(`INSERT INTO users (email, name, password_hash, password_salt, password_iterations, is_admin, created_at)
+            SELECT ?, ?, ?, ?, ?, CASE WHEN NOT EXISTS (SELECT 1 FROM users) THEN 1 ELSE 0 END, ?`)
+            .bind(email, name, passwordHash, salt, PBKDF2_ITERATIONS, timestamp),
           db.prepare(`INSERT INTO sessions (token_hash, user_id, created_at, expires_at)
             SELECT ?, id, ?, ? FROM users WHERE email = ?`).bind(tokenHash, timestamp, nowSeconds() + SESSION_SECONDS, email),
         ]);

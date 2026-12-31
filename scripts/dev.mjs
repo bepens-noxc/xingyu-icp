@@ -61,5 +61,5 @@ createServer(async (incoming, outgoing) => {
   } catch (error) { console.error(error); outgoing.writeHead(500, { 'Content-Type': 'application/json' }); outgoing.end(JSON.stringify({ error: '本地开发服务异常，请查看终端日志。' })); }
 }).listen(port, '0.0.0.0', () => {
   console.log(`星屿本地开发：http://localhost:${port}（本地 SQLite，非 Cloudflare 仿真）`);
-  console.log('管理员可用 SQLite 显式设置 is_admin；不要在生产自动授予首位注册者管理员。');
+  console.log('全新空数据库中第一个成功注册的用户自动成为管理员；请先注册站长账号再公开网站。');
 });

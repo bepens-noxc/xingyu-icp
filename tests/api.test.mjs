@@ -44,12 +44,12 @@ test('账号、持久化会话及认证安全', async (t) => {
   const db = database();
   t.after(() => db.close());
   let account;
-  await t.test('匿名 me 不泄露用户，首次注册永远不是管理员', async () => {
+  await t.test('匿名 me 不泄露用户，首个成功注册者自动成为管理员', async () => {
     assert.deepEqual((await call(db, '/api/me')).data, { user: null });
     account = await register(db, 'OWNER@EXAMPLE.COM', '十字符以上的星屿用户昵称');
     assert.deepEqual(Object.keys(account.data.user).sort(), ['email', 'id', 'isAdmin', 'name']);
     assert.equal(account.data.user.email, 'owner@example.com');
-    assert.equal(account.data.user.isAdmin, false);
+    assert.equal(account.data.user.isAdmin, true);
     assert.match(account.headers.get('Set-Cookie'), /^__Host-xingyu_session=[0-9a-f]{64}; Path=\/; HttpOnly; Secure; SameSite=Strict; Max-Age=1209600$/);
   });
   await t.test('密码经 PBKDF2 加盐，会话只存 token 的 SHA-256', async () => {
@@ -57,7 +57,7 @@ test('账号、持久化会话及认证安全', async (t) => {
     assert.match(row.password_hash, /^[0-9a-f]{64}$/);
     assert.match(row.password_salt, /^[0-9a-f]{32}$/);
     assert.equal(row.password_iterations, 100000);
-    assert.equal(row.is_admin, 0);
+    assert.equal(row.is_admin, 1);
     assert.notEqual(row.password_hash, PASSWORD);
     const token = account.cookie.split('=')[1];
     const session = await db.prepare('SELECT * FROM sessions').first();
@@ -104,14 +104,16 @@ test('账号、持久化会话及认证安全', async (t) => {
 test('所有权、DNS 验证、管理员审核及公开隐私', async (t) => {
   const db = database();
   t.after(() => db.close());
+  const admin = await register(db, 'reviewer@example.com', 'IndependentReviewAdmin');
   const owner = await register(db);
   const other = await register(db, 'other@example.com', 'AnotherTenletterUser');
-  const admin = await register(db, 'reviewer@example.com', 'IndependentReviewAdmin');
-  await db.prepare('UPDATE users SET is_admin = 1 WHERE id = ?').bind(admin.data.user.id).run();
   let site;
-  await t.test('只经数据库明确授予管理员，已有会话立即反映角色', async () => {
-    assert.equal(admin.data.user.isAdmin, false);
+  await t.test('首位注册管理员可审核，后续账号不能获得管理权限', async () => {
+    assert.equal(admin.data.user.isAdmin, true);
+    assert.equal(owner.data.user.isAdmin, false);
+    assert.equal(other.data.user.isAdmin, false);
     assert.equal((await call(db, '/api/me', { cookie: admin.cookie })).data.user.isAdmin, true);
+    assert.equal((await call(db, '/api/admin/sites', { cookie: admin.cookie })).status, 200);
     assert.equal((await call(db, '/api/admin/sites', { cookie: owner.cookie })).status, 403);
   });
   await t.test('匿名无法读取 mine/admin，也无法写申请或审核', async () => {
@@ -418,7 +420,7 @@ test('短邮箱及常用中文昵称可以注册和登录，只有密码要求�
     const account = await register(db, 'a@b.cc', '星屿');
     assert.equal(account.data.user.email, 'a@b.cc');
     assert.equal(account.data.user.name, '星屿');
-    assert.equal(account.data.user.isAdmin, false);
+    assert.equal(account.data.user.isAdmin, true);
     const login = await call(db, '/api/login', { method: 'POST', body: { email: 'A@B.CC', password: PASSWORD } });
     assert.equal(login.status, 200);
     assert.equal(login.data.user.id, account.data.user.id);
@@ -427,5 +429,84 @@ test('短邮箱及常用中文昵称可以注册和登录，只有密码要求�
     const rows = (await db.prepare('SELECT password_salt, password_hash FROM users').all()).results;
     assert.notEqual(rows[0].password_salt, rows[1].password_salt);
     assert.notEqual(rows[0].password_hash, rows[1].password_hash);
+  } finally { db.close(); }
+});
+
+// Bootstrap is decided by the same SQL INSERT that creates the user, not a
+// request-level SELECT count. Every batch below uses real SQLite transactions.
+test('并发注册只产生一位首位管理员，权限在会话与重新登录中保持', async () => {
+  const db = database();
+  try {
+    const accounts = await Promise.all(Array.from({ length: 6 }, (_, i) =>
+      register(db, `race${i}@example.com`, `注册用户${i}`)));
+    assert.equal(accounts.filter(account => account.data.user.isAdmin).length, 1);
+    const rows = (await db.prepare('SELECT id, is_admin FROM users ORDER BY id').all()).results;
+    assert.equal(rows.length, 6);
+    assert.equal(rows[0].is_admin, 1);
+    assert.ok(rows.slice(1).every(row => row.is_admin === 0));
+    for (const account of accounts) {
+      const admin = account.data.user.id === rows[0].id;
+      assert.equal(account.data.user.isAdmin, admin);
+      assert.equal((await call(db, '/api/me', { cookie: account.cookie })).data.user.isAdmin, admin);
+      assert.equal((await call(db, '/api/admin/sites', { cookie: account.cookie })).status, admin ? 200 : 403);
+    }
+    const first = accounts.find(account => account.data.user.isAdmin);
+    const login = await call(db, '/api/login', { method: 'POST', body: { email: first.data.user.email, password: PASSWORD } });
+    assert.equal(login.status, 200);
+    assert.equal(login.data.user.isAdmin, true);
+  } finally { db.close(); }
+});
+
+test('无效的首次注册不会占用管理员名额', async () => {
+  const db = database();
+  try {
+    const invalid = await call(db, '/api/register', { method: 'POST', body: { email: 'bad@example.com', name: '旅人', password: 'short' } });
+    assert.equal(invalid.status, 400);
+    assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM users').first()).n, 0);
+    const first = await register(db, 'valid-first@example.com', '星屿主人');
+    assert.equal(first.data.user.isAdmin, true);
+  } finally { db.close(); }
+});
+
+test('会话写入失败会回滚整个注册，下一次成功注册仍获得管理员', async () => {
+  const db = database();
+  try {
+    db.sqlite.exec(`CREATE TRIGGER test_fail_session BEFORE INSERT ON sessions
+      BEGIN SELECT RAISE(ABORT, 'test session insert failure'); END;`);
+    const failed = await call(db, '/api/register', { method: 'POST', body: { email: 'rollback@example.com', name: '星屿主人', password: PASSWORD } });
+    assert.equal(failed.status, 500);
+    assert.equal(failed.headers.has('Set-Cookie'), false);
+    assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM users').first()).n, 0);
+    assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM sessions').first()).n, 0);
+    db.sqlite.exec('DROP TRIGGER test_fail_session');
+    const first = await register(db, 'rollback@example.com', '星屿主人');
+    assert.equal(first.data.user.isAdmin, true);
+  } finally { db.close(); }
+});
+
+test('相同邮箱并发注册只提交一个管理员账号，后续注册仍为普通用户', async () => {
+  const db = database();
+  try {
+    const results = await Promise.all(Array.from({ length: 3 }, () => call(db, '/api/register', {
+      method: 'POST', body: { email: 'duplicate-first@example.com', name: '星屿主人', password: PASSWORD }
+    })));
+    assert.deepEqual(results.map(result => result.status).sort(), [201, 409, 409]);
+    assert.equal(results.find(result => result.status === 201).data.user.isAdmin, true);
+    assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM users').first()).n, 1);
+    const next = await register(db, 'second@example.com', '星屿旅人');
+    assert.equal(next.data.user.isAdmin, false);
+    assert.equal((await db.prepare('SELECT SUM(is_admin) AS n FROM users').first()).n, 1);
+  } finally { db.close(); }
+});
+
+test('已有用户但管理员被撤销时，新注册者不能接管网站', async () => {
+  const db = database();
+  try {
+    const first = await register(db, 'former-admin@example.com', '星屿主人');
+    await db.prepare('UPDATE users SET is_admin = 0 WHERE id = ?').bind(first.data.user.id).run();
+    assert.equal((await call(db, '/api/admin/sites', { cookie: first.cookie })).status, 403);
+    const next = await register(db, 'not-an-admin@example.com', '星屿旅人');
+    assert.equal(next.data.user.isAdmin, false);
+    assert.equal((await db.prepare('SELECT SUM(is_admin) AS n FROM users').first()).n, 0);
   } finally { db.close(); }
 });
