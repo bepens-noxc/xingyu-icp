@@ -1,14 +1,28 @@
 import { DatabaseSync } from 'node:sqlite';
 import { readFileSync } from 'node:fs';
 
-// Only the public D1 APIs used by the Pages handler, backed by real SQLite.
+// Only the public D1 APIs used by the Worker API handler, backed by real SQLite.
+const MIGRATIONS = ['0001.sql', '0002.sql'];
 export class D1Mock {
   constructor(filename = ':memory:') {
     this.sqlite = new DatabaseSync(filename);
     this.sqlite.exec('PRAGMA foreign_keys = ON');
   }
-  migrate() {
-    this.sqlite.exec(readFileSync(new URL('../migrations/0001.sql', import.meta.url), 'utf8'));
+  migrate(through = MIGRATIONS.at(-1)) {
+    if (!MIGRATIONS.includes(through)) throw new Error('Unknown migration');
+    this.sqlite.exec('CREATE TABLE IF NOT EXISTS d1_migrations (name TEXT PRIMARY KEY, applied_at TEXT NOT NULL)');
+    for (const name of MIGRATIONS.slice(0, MIGRATIONS.indexOf(through) + 1)) {
+      if (this.sqlite.prepare('SELECT name FROM d1_migrations WHERE name = ?').get(name)) continue;
+      this.sqlite.exec('BEGIN IMMEDIATE');
+      try {
+        this.sqlite.exec(readFileSync(new URL(`../migrations/${name}`, import.meta.url), 'utf8'));
+        this.sqlite.prepare('INSERT INTO d1_migrations (name, applied_at) VALUES (?, ?)').run(name, new Date().toISOString());
+        this.sqlite.exec('COMMIT');
+      } catch (error) {
+        this.sqlite.exec('ROLLBACK');
+        throw error;
+      }
+    }
     return this;
   }
   prepare(sql) { return new D1Statement(this, sql); }

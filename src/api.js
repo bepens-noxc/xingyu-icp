@@ -1,11 +1,10 @@
-// Cloudflare Pages Functions. No dependencies; DB must be a D1 binding.
+// Cloudflare Workers + D1. The Worker entry delegates API requests to onRequest.
 const COOKIE = '__Host-xingyu_session';
 const SESSION_SECONDS = 14 * 24 * 60 * 60;
 // Cloudflare WebCrypto supports at most 100,000 PBKDF2 iterations.
 const PBKDF2_ITERATIONS = 100000;
 const PAGE_SIZE = 12;
 const MAX_BODY_BYTES = 8192;
-const DOH_URL = 'https://cloudflare-dns.com/dns-query';
 const encoder = new TextEncoder();
 const nowISO = () => new Date().toISOString();
 const nowSeconds = () => Math.floor(Date.now() / 1000);
@@ -137,9 +136,20 @@ export async function onRequest(context) {
       if (token) await db.prepare('DELETE FROM sessions WHERE token_hash = ?').bind(await sha256(token)).run();
       return json({ ok: true }, 200, { 'Set-Cookie': sessionCookie('', request, true) });
     }
+    if (path === '/api/numbers') {
+      method(request, 'GET');
+      return json(await listNumbers(db, url));
+    }
     if (path === '/api/public') {
       method(request, 'GET');
       return json(await listPublic(db, url));
+    }
+    let match = /^\/api\/records\/(2027\d{4})$/.exec(path);
+    if (match) {
+      method(request, 'GET');
+      const row = await db.prepare("SELECT * FROM sites WHERE number = ? AND status = 'approved'").bind(match[1]).first();
+      if (!row) throw new ApiError(404, '备案不存在或尚未批准。');
+      return json({ site: publicSite(row) });
     }
     if (path === '/api/mine') {
       method(request, 'GET');
@@ -150,30 +160,33 @@ export async function onRequest(context) {
     if (path === '/api/sites') {
       method(request, 'POST');
       const user = await requireUser();
-      const body = await readJson(request, ['domain', 'name', 'description']);
-      const domain = normalizeDomain(body.domain);
+      const body = await readJson(request, ['number', 'url', 'name', 'webmasterName', 'description']);
+      const number = validateNumber(body.number);
+      const website = normalizeWebsiteURL(body.url);
       const name = plainText(body.name, '网站名称', 1, 80);
+      const webmaster = plainText(body.webmasterName, '站长名称', 1, 40);
       const description = plainText(body.description === undefined ? '' : body.description, '网站介绍', 0, 280, true);
       let result;
       try {
-        result = await db.prepare(`INSERT INTO sites (user_id, domain, name, description, verification_token, created_at)
-          VALUES (?, ?, ?, ?, ?, ?)`).bind(user.id, domain, name, description, randomHex(32), nowISO()).run();
+        result = await db.prepare(`INSERT INTO sites (user_id, number, domain, url, name, webmaster_name, description, created_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).bind(user.id, number, website.domain, website.url, name, webmaster, description, nowISO()).run();
       } catch (error) {
+        if (isUnique(error, 'sites.number')) throw new ApiError(409, '此号码已被占用，请选择其他号码。');
         if (isUnique(error, 'sites.domain')) throw new ApiError(409, '此域名已有申请或备案，请勿重复提交。');
         throw error;
       }
       const row = await db.prepare('SELECT * FROM sites WHERE id = ? AND user_id = ?').bind(result.meta.last_row_id, user.id).first();
       return json({ site: ownerSite(row) }, 201);
     }
-    let match = /^\/api\/sites\/([1-9]\d{0,14})(\/verify)?$/.exec(path);
+    match = /^\/api\/sites\/([1-9]\d{0,14})(\/submit)?$/.exec(path);
     if (match) {
       method(request, match[2] ? 'POST' : 'DELETE');
       const user = await requireUser();
       const id = parseId(match[1]);
       const site = await db.prepare('SELECT * FROM sites WHERE id = ? AND user_id = ?').bind(id, user.id).first();
-      // A foreign owner's site is indistinguishable from a nonexistent site.
       if (!site) throw new ApiError(404, '申请不存在或不属于当前账号。');
       if (!match[2]) {
+        await readJson(request, [], true);
         if (!['pending', 'rejected'].includes(site.status)) throw new ApiError(409, '只能删除待审核或被驳回的申请。');
         const result = await db.prepare("DELETE FROM sites WHERE id = ? AND user_id = ? AND status IN ('pending', 'rejected')")
           .bind(id, user.id).run();
@@ -181,10 +194,12 @@ export async function onRequest(context) {
         return json({ ok: true });
       }
       await readJson(request, [], true);
-      if (site.status !== 'pending') throw new ApiError(409, '只有待审核的申请可以进行 DNS 验证。');
-      if (site.verified_at) return json({ site: ownerSite(site) });
-      await verifyDNS(site.domain, site.verification_token);
-      const result = await db.prepare("UPDATE sites SET verified_at = ? WHERE id = ? AND user_id = ? AND status = 'pending'")
+      if (site.status !== 'rejected' && !(site.status === 'pending' && site.submitted_at === null)) {
+        throw new ApiError(409, '只有尚未提交或被驳回的申请可以提交审核。');
+      }
+      const result = await db.prepare(`UPDATE sites SET status = 'pending', submitted_at = ?, approved_at = NULL,
+        rejection_reason = NULL, reviewed_at = NULL, reviewed_by = NULL
+        WHERE id = ? AND user_id = ? AND (status = 'rejected' OR (status = 'pending' AND submitted_at IS NULL))`)
         .bind(nowISO(), id, user.id).run();
       if (!result.meta.changes) throw new ApiError(409, '申请状态已改变，请刷新后重试。');
       const updated = await db.prepare('SELECT * FROM sites WHERE id = ? AND user_id = ?').bind(id, user.id).first();
@@ -197,29 +212,38 @@ export async function onRequest(context) {
       validateQuery(url, ['status']);
       const status = url.searchParams.get('status') || 'pending';
       if (!['pending', 'approved', 'rejected', 'all'].includes(status)) throw new ApiError(400, '审核状态参数不正确。');
-      const sql = `SELECT s.*, u.email FROM sites s JOIN users u ON u.id = s.user_id
-        ${status === 'all' ? '' : 'WHERE s.status = ?'} ORDER BY s.id DESC`;
-      const statement = db.prepare(sql);
+      const where = status === 'all' ? '' : status === 'pending'
+        ? "WHERE s.status = ? AND s.submitted_at IS NOT NULL" : 'WHERE s.status = ?';
+      const statement = db.prepare(`SELECT s.*, u.email FROM sites s JOIN users u ON u.id = s.user_id
+        ${where} ORDER BY s.id DESC`);
       const result = await (status === 'all' ? statement : statement.bind(status)).all();
       return json({ sites: result.results.map(adminSite) });
     }
     match = /^\/api\/admin\/sites\/([1-9]\d{0,14})\/(approve|reject)$/.exec(path);
     if (match) {
       method(request, 'POST');
-      await requireAdmin();
+      const admin = await requireAdmin();
       const id = parseId(match[1]);
       const action = match[2];
-      const body = await readJson(request, action === 'reject' ? ['reason'] : [], action === 'approve');
+      const body = await readJson(request, action === 'reject' ? ['reason'] : ['confirmed'], action === 'approve');
+      if (action === 'approve' && body.confirmed !== true) {
+        throw new ApiError(400, '请先人工打开网站检查悬挂代码，并明确确认 confirmed 为 true。');
+      }
       const reason = action === 'reject' ? plainText(body.reason, '驳回原因', 1, 500, true) : null;
       const site = await db.prepare('SELECT * FROM sites WHERE id = ?').bind(id).first();
       if (!site) throw new ApiError(404, '申请不存在。');
-      if (site.status !== 'pending') throw new ApiError(409, '只能审核待审核的申请。');
-      if (action === 'approve' && !site.verified_at) throw new ApiError(409, '必须先完成 DNS TXT 所有权验证才能批准。');
+      if (site.status !== 'pending' || site.submitted_at === null) {
+        throw new ApiError(409, '只能审核已手动提交的待审核申请。');
+      }
+      // No DNS lookup or fetch: confirmed records the administrator's manual inspection.
+      const timestamp = nowISO();
       const result = action === 'approve'
-        ? await db.prepare("UPDATE sites SET status = 'approved', approved_at = ?, rejection_reason = NULL WHERE id = ? AND status = 'pending' AND verified_at IS NOT NULL")
-          .bind(nowISO(), id).run()
-        : await db.prepare("UPDATE sites SET status = 'rejected', approved_at = NULL, rejection_reason = ? WHERE id = ? AND status = 'pending'")
-          .bind(reason, id).run();
+        ? await db.prepare(`UPDATE sites SET status = 'approved', approved_at = ?, rejection_reason = NULL,
+            reviewed_at = ?, reviewed_by = ? WHERE id = ? AND status = 'pending' AND submitted_at IS NOT NULL`)
+          .bind(timestamp, timestamp, admin.id, id).run()
+        : await db.prepare(`UPDATE sites SET status = 'rejected', approved_at = NULL, rejection_reason = ?,
+            reviewed_at = ?, reviewed_by = ? WHERE id = ? AND status = 'pending' AND submitted_at IS NOT NULL`)
+          .bind(reason, timestamp, admin.id, id).run();
       if (!result.meta.changes) throw new ApiError(409, '申请状态已改变，请刷新后重试。');
       const updated = await db.prepare('SELECT s.*, u.email FROM sites s JOIN users u ON u.id = s.user_id WHERE s.id = ?').bind(id).first();
       if (!updated) throw new ApiError(409, '申请已被删除。');
@@ -237,32 +261,29 @@ function userView(row) {
   return { id: row.id, email: row.email, name: row.name, isAdmin: row.is_admin === 1 };
 }
 
-const numberFor = (id) => `星屿备 ${String(id).padStart(6, '0')} 号`;
-const verificationHost = (domain) => `_xingyu-icp.${domain}`;
-const verificationValue = (token) => `xingyu-verification=${token}`;
-
 function publicSite(row) {
-  return { id: row.id, number: numberFor(row.id), domain: row.domain, name: row.name,
-    description: row.description, approvedAt: row.approved_at };
+  return { id: row.id, number: row.number, domain: row.domain, url: row.url, name: row.name,
+    webmasterName: row.webmaster_name, description: row.description, approvedAt: row.approved_at };
 }
 
 function ownerSite(row) {
-  return { id: row.id, number: numberFor(row.id), domain: row.domain, name: row.name,
-    description: row.description, status: row.status, verificationHost: verificationHost(row.domain),
-    verificationValue: verificationValue(row.verification_token), createdAt: row.created_at,
-    verifiedAt: row.verified_at, rejectionReason: row.rejection_reason };
+  return { ...publicSite(row), status: row.status, createdAt: row.created_at,
+    submittedAt: row.submitted_at, rejectionReason: row.rejection_reason };
 }
 
-function adminSite(row) {
-  return { id: row.id, number: numberFor(row.id), domain: row.domain, name: row.name,
-    description: row.description, status: row.status, createdAt: row.created_at,
-    verifiedAt: row.verified_at, email: row.email };
-}
+function adminSite(row) { return { ...ownerSite(row), email: row.email }; }
 
 function parseId(value) {
   const id = Number(value);
   if (!Number.isSafeInteger(id) || id < 1) throw new ApiError(400, '申请编号不正确。');
   return id;
+}
+
+function validateNumber(value) {
+  if (typeof value !== 'string' || !/^2027\d{4}$/.test(value)) {
+    throw new ApiError(400, '请选择 20270000 至 20279999 的八位备案号码。');
+  }
+  return value;
 }
 
 function validateQuery(url, keys) {
@@ -273,18 +294,55 @@ function validateQuery(url, keys) {
   }
 }
 
+async function listNumbers(db, url) {
+  validateQuery(url, ['group', 'page']);
+  const rawGroup = url.searchParams.get('group') ?? '0';
+  const rawPage = url.searchParams.get('page') ?? '1';
+  if (!/^[0-9]$/.test(rawGroup)) throw new ApiError(400, '号码分组必须是 0 至 9 的整数。');
+  if (!/^(?:[1-9]|10)$/.test(rawPage)) throw new ApiError(400, '号码页码必须是 1 至 10 的整数。');
+  const group = Number(rawGroup);
+  const page = Number(rawPage);
+  const start = 20270000 + group * 1000;
+  // Availability/counts use the same D1 snapshot; all statuses reserve a number.
+  const result = await db.prepare('SELECT number FROM sites WHERE number >= ? AND number <= ?')
+    .bind(String(start), String(start + 999)).all();
+  const occupied = new Set(result.results.map(row => row.number));
+  const numbers = Array.from({ length: 100 }, (_, index) => {
+    const number = String(start + (page - 1) * 100 + index);
+    return { number, available: !occupied.has(number) };
+  });
+  return { group, page, pages: 10, numbers, total: 1000, availableTotal: 1000 - occupied.size };
+}
+
+export function normalizeWebsiteURL(value) {
+  const input = plainText(value, '网站网址', 3, 2048);
+  if (/[\s\\]/u.test(input) || input.startsWith('//')) throw new ApiError(400, '网址格式不正确。');
+  // Bare domain/path is accepted, but an explicitly supplied non-HTTP scheme is not.
+  const hasScheme = /^[a-z][a-z0-9+.-]*:/i.test(input);
+  let parsed;
+  try { parsed = new URL(hasScheme ? input : `https://${input}`); }
+  catch { throw new ApiError(400, '请输入有效的 http 或 https 公共网站网址。'); }
+  if (!['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password
+      || (hasScheme && !/^https?:\/\//i.test(input))) {
+    throw new ApiError(400, '仅接受无用户名密码的 http 或 https 网站网址。');
+  }
+  const domain = normalizeDomain(parsed.hostname);
+  if (parsed.href.length > 2048) throw new ApiError(400, '网站网址过长。');
+  return { domain, url: parsed.href };
+}
+
 async function listPublic(db, url) {
   validateQuery(url, ['search', 'page']);
   const search = plainText(url.searchParams.get('search') || '', '搜索内容', 0, 120);
-  const rawPage = url.searchParams.get('page') || '1';
+  const rawPage = url.searchParams.get('page') ?? '1';
   if (!/^[1-9]\d{0,5}$/.test(rawPage)) throw new ApiError(400, '页码必须是 1 至 999999 的整数。');
   const page = Number(rawPage);
   const where = `status = 'approved' AND (? = '' OR instr(lower(domain), ?) > 0 OR instr(lower(name), ?) > 0
-    OR instr(lower(description), ?) > 0 OR instr('星屿备 ' || printf('%06d', id) || ' 号', ?) > 0)`;
-  const args = [search, search.toLowerCase(), search.toLowerCase(), search.toLowerCase(), search];
-  // A D1 batch gives the list/count/statistics one transactional snapshot.
+    OR instr(lower(description), ?) > 0 OR instr(number, ?) > 0 OR instr(lower(webmaster_name), ?) > 0)`;
+  const lower = search.toLowerCase();
+  const args = [search, lower, lower, lower, search, lower];
   const results = await db.batch([
-    db.prepare(`SELECT id, domain, name, description, approved_at FROM sites WHERE ${where}
+    db.prepare(`SELECT id, number, domain, url, name, webmaster_name, description, approved_at FROM sites WHERE ${where}
       ORDER BY approved_at DESC, id DESC LIMIT ? OFFSET ?`).bind(...args, PAGE_SIZE, (page - 1) * PAGE_SIZE),
     db.prepare(`SELECT COUNT(*) AS total FROM sites WHERE ${where}`).bind(...args),
     db.prepare("SELECT COUNT(*) AS approved FROM sites WHERE status = 'approved'"),
@@ -374,7 +432,7 @@ export function normalizeDomain(value) {
   const labels = domain.split('.');
   const tld = labels.at(-1);
   const reserved = new Set(['localhost', 'local', 'localdomain', 'internal', 'intranet', 'lan', 'home', 'corp', 'private', 'test', 'invalid', 'example', 'onion', 'arpa', 'alt']);
-  if (domain.length + '_xingyu-icp.'.length > 253 || labels.length < 2
+  if (domain.length > 253 || labels.length < 2
       || labels.some((label) => !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label))
       || !/^(?:[a-z]{2,63}|xn--[a-z0-9-]{2,59})$/.test(tld)
       || reserved.has(tld)) {
@@ -426,72 +484,4 @@ async function sessionUser(db, request) {
   const row = await db.prepare(`SELECT u.id, u.email, u.name, u.is_admin FROM sessions s JOIN users u ON u.id = s.user_id
     WHERE s.token_hash = ? AND s.expires_at > ?`).bind(await sha256(token), nowSeconds()).first();
   return row ? userView(row) : null;
-}
-
-// DNS TXT RDATA is one or more quoted character-strings, not multiple records.
-// Join segments within a record; handle escaped quotes/backslashes and \DDD octets.
-export function parseTXT(data) {
-  if (typeof data !== 'string' || data.length > 4096) return null;
-  const input = data.trim();
-  if (!input.startsWith('"')) return /^[^"\\\s]+$/.test(input) ? input : null;
-  let i = 0;
-  let output = '';
-  while (i < input.length) {
-    while (/\s/.test(input[i] || '') && i < input.length) i++;
-    if (i === input.length) break;
-    if (input[i++] !== '"') return null;
-    let closed = false;
-    while (i < input.length) {
-      const char = input[i++];
-      if (char === '"') { closed = true; break; }
-      if (char !== '\\') { output += char; continue; }
-      if (i >= input.length) return null;
-      if (/\d/.test(input[i])) {
-        const digits = input.slice(i, i + 3);
-        if (!/^\d{3}$/.test(digits) || Number(digits) > 255) return null;
-        output += String.fromCharCode(Number(digits));
-        i += 3;
-      } else {
-        output += input[i++];
-      }
-    }
-    if (!closed || (i < input.length && !/\s/.test(input[i]))) return null;
-  }
-  return output;
-}
-
-async function verifyDNS(domain, token) {
-  // Revalidate persisted data; never fetch a user-supplied URL or the user's web host.
-  domain = normalizeDomain(domain);
-  const host = verificationHost(domain);
-  const url = new URL(DOH_URL);
-  url.searchParams.set('name', host);
-  url.searchParams.set('type', 'TXT');
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 5000);
-  let response;
-  let answer;
-  try {
-    response = await fetch(url.toString(), {
-      method: 'GET', headers: { Accept: 'application/dns-json' },
-      redirect: 'error', signal: controller.signal,
-    });
-    if (!response.ok) throw new Error('resolver unavailable');
-    // Bound the resolver response as well, even though its address is fixed/trusted.
-    const raw = await response.text();
-    if (raw.length > 65536) throw new Error('resolver response too large');
-    answer = JSON.parse(raw);
-  } catch {
-    throw new ApiError(502, 'DNS 查询暂时失败，请稍后重试；请确认 TXT 记录已保存。');
-  } finally {
-    clearTimeout(timer);
-  }
-  if (!answer || answer.Status !== 0 || answer.TC === true || !Array.isArray(answer.Answer)) {
-    throw new ApiError(409, '尚未找到正确的 DNS TXT 记录。新记录可能需要几分钟生效，请稍后重试。');
-  }
-  const expected = verificationValue(token);
-  const matches = answer.Answer.some((record) => record.type === 16
-    && typeof record.name === 'string' && record.name.toLowerCase().replace(/\.$/, '') === host
-    && parseTXT(record.data) === expected);
-  if (!matches) throw new ApiError(409, 'TXT 记录内容不匹配。请核对记录名称和完整验证值，等待 DNS 生效后重试。');
 }

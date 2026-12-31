@@ -1,4 +1,4 @@
-name: Test and Pages compatibility
+name: Test and Workers compatibility
 
 on:
   push:
@@ -23,5 +23,5 @@ jobs:
       - run: npm ci
       - run: npm test
       - run: npm run build
-      - name: Compile Cloudflare Pages Functions
-        run: npx wrangler pages functions build functions --outdir /tmp/xingyu-pages-bundle --compatibility-date 2026-12-01
+      - name: Compile Cloudflare Worker (no deployment)
+        run: npm run deploy:check

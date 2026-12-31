@@ -8,7 +8,15 @@
     publicSearch: '',
     publicData: null,
     toastTimer: null,
-    currentView: 'home'
+    currentView: 'home',
+    selectedNumber: '',
+    numberGroup: 0,
+    numberPage: 1,
+    numberData: null,
+    numberRequest: 0,
+    publicRequest: 0,
+    mineRequest: 0,
+    adminRequest: 0
   };
 
   const $ = (selector, root = document) => root.querySelector(selector);
@@ -166,12 +174,17 @@
     }
   }
 
+  function validNumber(value) {
+    return /^2027\d{4}$/.test(safeString(value));
+  }
+
   function formatNumber(value) {
     const raw = safeString(value).trim();
-    if (!raw) return '星屿备 · 编号待生成';
-    if (/星屿备/.test(raw)) return raw;
-    if (/^\d+$/.test(raw)) return `星屿备 ${raw.padStart(6, '0')} 号`;
-    return raw;
+    return validNumber(raw) ? `星屿ICP备${raw}号` : '编号待同步';
+  }
+
+  function numberDetailUrl(number) {
+    return validNumber(number) ? `${window.location.origin}/${number}.html` : '';
   }
 
   function safeWebsiteUrl(value) {
@@ -199,29 +212,34 @@
     });
   }
 
-  function statusBadge(status) {
-    const labels = { pending: '待验证 / 待审核', approved: '已通过', rejected: '已退回' };
+  function statusBadge(status, submittedAt = null) {
+    const labels = { pending: submittedAt ? '待人工审核' : '待挂码 / 未提交', approved: '已通过', rejected: '已驳回 · 可重新提交' };
     const value = safeString(status).toLowerCase();
     return createElement('span', {
-      className: `status-badge ${value}`,
+      className: `status-badge ${Object.hasOwn(labels, value) ? value : ''}`,
       text: labels[value] || '状态待同步'
     });
   }
 
   function numberBlock(site, beforeApproved = false) {
-    const number = createElement('div', { className: 'site-number', text: formatNumber(site && site.number) });
-    const note = beforeApproved
-      ? '这是申请编号，不是已备案；通过前不会公开。'
-      : '本站非官方纪念编号，不代表工信部备案。';
-    number.append(createElement('span', { className: 'site-number-note', text: note }));
+    const number = createElement('div', { className: 'site-number' });
+    const value = safeString(site && site.number);
+    if (!beforeApproved && validNumber(value)) {
+      number.append(createElement('a', { text: formatNumber(value), href: numberDetailUrl(value), className: 'number-detail-link' }));
+    } else number.append(document.createTextNode(formatNumber(value)));
+    number.append(createElement('span', { className: 'site-number-note', text: beforeApproved
+      ? '申请已创建即可挂码；通过后公开编号详情。'
+      : '本站非官方纪念编号，不代表工信部备案。' }));
     return number;
   }
 
   function siteBody(site) {
     const body = createElement('div', { className: 'site-card-body' });
-    body.append(websiteNode(site && site.domain));
+    body.append(websiteNode(site && (site.url || site.domain)));
     const name = safeString(site && site.name).trim();
     if (name) body.append(createElement('h3', { className: 'site-name', text: name }));
+    const webmaster = safeString(site && site.webmasterName).trim();
+    if (webmaster) body.append(createElement('p', { className: 'site-webmaster', text: `站长：${webmaster}` }));
     const description = safeString(site && site.description).trim();
     if (description) body.append(createElement('p', { className: 'site-description', text: description }));
     return body;
@@ -352,6 +370,160 @@
     return button;
   }
 
+  function numberStatus(message = '', isError = false) {
+    const node = byId('number-picker-status');
+    node.textContent = message;
+    node.classList.toggle('error', isError);
+  }
+
+  function syncSelectedNumber() {
+    byId('selected-number-display').textContent = state.selectedNumber ? `已选：${formatNumber(state.selectedNumber)}` : '尚未选择编号';
+    byId('application-number').value = state.selectedNumber;
+    byId('number-continue-button').disabled = !state.selectedNumber;
+    $$('.number-cell', byId('number-grid')).forEach((button) => {
+      const selected = button.dataset.number === state.selectedNumber;
+      button.classList.toggle('is-selected', selected);
+      button.setAttribute('aria-pressed', String(selected));
+    });
+  }
+
+  function mountNumberPicker(view) {
+    const slot = byId(view === 'dashboard' ? 'dashboard-number-slot' : 'home-number-slot');
+    const picker = byId('number-picker');
+    if (slot && picker.parentNode !== slot) slot.append(picker);
+    syncSelectedNumber();
+  }
+
+  function selectNumber(number) {
+    if (!validNumber(number)) return;
+    state.selectedNumber = number;
+    syncSelectedNumber();
+    numberStatus('已选中；创建申请前不会预留。可继续填写资料。');
+  }
+
+  function renderNumberGroups() {
+    const tabs = byId('number-group-tabs');
+    clear(tabs);
+    for (let group = 0; group <= 9; group += 1) {
+      const button = makeButton(String(group), `number-group-button${group === state.numberGroup ? ' is-current' : ''}`, () => loadNumbers(group, 1));
+      button.setAttribute('aria-label', `${group} 分表，2027${group}000–2027${group}999`);
+      button.setAttribute('aria-pressed', String(group === state.numberGroup));
+      tabs.append(button);
+    }
+    byId('quick-number-group').value = String(state.numberGroup);
+  }
+
+  function renderNumberPagination() {
+    const nav = byId('number-pagination');
+    clear(nav);
+    const previous = makeButton('上一页', 'page-button', () => loadNumbers(state.numberGroup, state.numberPage - 1));
+    previous.disabled = state.numberPage <= 1;
+    nav.append(previous);
+    for (let page = 1; page <= 10; page += 1) {
+      const button = makeButton(String(page), `page-button${page === state.numberPage ? ' is-current' : ''}`, () => loadNumbers(state.numberGroup, page));
+      button.disabled = page === state.numberPage;
+      button.setAttribute('aria-label', `第 ${page} 页，尾号 ${String((page - 1) * 100).padStart(3, '0')}–${String(page * 100 - 1).padStart(3, '0')}`);
+      if (page === state.numberPage) button.setAttribute('aria-current', 'page');
+      nav.append(button);
+    }
+    const next = makeButton('下一页', 'page-button', () => loadNumbers(state.numberGroup, state.numberPage + 1));
+    next.disabled = state.numberPage >= 10;
+    nav.append(next);
+  }
+
+  function renderNumbers(data) {
+    const grid = byId('number-grid');
+    clear(grid);
+    grid.setAttribute('aria-busy', 'false');
+    const fragment = document.createDocumentFragment();
+    data.numbers.forEach((entry) => {
+      const button = makeButton('', `number-cell ${entry.available ? 'is-available' : 'is-occupied'}`, () => selectNumber(entry.number));
+      button.dataset.number = entry.number;
+      button.disabled = !entry.available;
+      button.setAttribute('aria-label', `${entry.number}，${entry.available ? '空闲，可选' : '已占用，不可选'}`);
+      button.title = entry.number;
+      button.append(createElement('span', { className: 'number-cell-prefix', text: entry.number.slice(0, 5) }), createElement('strong', { text: entry.number.slice(5) }));
+      fragment.append(button);
+    });
+    grid.append(fragment);
+    if (state.selectedNumber && data.numbers.some(entry => entry.number === state.selectedNumber && !entry.available)) {
+      state.selectedNumber = '';
+      numberStatus('刚才选择的号码已被占用，请重新选择。', true);
+    }
+    byId('number-table-summary').textContent = `${data.group} 分表 · 第 ${data.page}/10 页 · 本表共 1,000 个，空闲 ${formatCount(data.availableTotal)} 个`;
+    renderNumberPagination();
+    syncSelectedNumber();
+  }
+
+  async function loadNumbers(group = state.numberGroup, page = state.numberPage) {
+    group = Math.max(0, Math.min(9, Number(group) || 0));
+    page = Math.max(1, Math.min(10, Number(page) || 1));
+    const request = ++state.numberRequest;
+    state.numberGroup = group;
+    state.numberPage = page;
+    state.numberData = null;
+    renderNumberGroups();
+    clear(byId('number-pagination'));
+    byId('number-table-summary').textContent = `正在读取 ${group} 分表第 ${page} 页……`;
+    setLoading(byId('number-grid'), '正在读取真实号码状态……');
+    try {
+      const data = await api(`/numbers?group=${group}&page=${page}`);
+      if (request !== state.numberRequest) return null;
+      const prefix = `2027${group}`;
+      const start = (page - 1) * 100;
+      if (!data || Number(data.group) !== group || Number(data.page) !== page || Number(data.pages) !== 10 || !Array.isArray(data.numbers) || data.numbers.length !== 100 || data.numbers.some(entry => !entry || typeof entry.number !== 'string' || !entry.number.startsWith(prefix) || !validNumber(entry.number) || Number(entry.number.slice(5)) < start || Number(entry.number.slice(5)) >= start + 100 || typeof entry.available !== 'boolean') || new Set(data.numbers.map(entry => entry.number)).size !== 100) {
+        throw new Error('号码表返回格式异常，未使用任何模拟号码。请重新读取。');
+      }
+      data.numbers.sort((a, b) => a.number.localeCompare(b.number));
+      state.numberData = data;
+      renderNumbers(data);
+      return data;
+    } catch (error) {
+      if (request !== state.numberRequest) return null;
+      byId('number-table-summary').textContent = `${group} 分表第 ${page} 页读取失败`;
+      setError(byId('number-grid'), friendlyError(error), () => loadNumbers(group, page));
+      return null;
+    }
+  }
+
+  async function quickChooseNumber(number) {
+    if (!validNumber(number)) {
+      numberStatus('请输入 20270000–20279999 范围内的 8 位编号。', true);
+      return;
+    }
+    const group = Number(number[4]);
+    const page = Math.floor(Number(number.slice(5)) / 100) + 1;
+    numberStatus('正在确认此编号是否空闲……');
+    const data = await loadNumbers(group, page);
+    if (!data) {
+      numberStatus('未能确认号码状态，请在号码表读取成功后再选择。', true);
+      return;
+    }
+    const entry = data.numbers.find(item => item.number === number);
+    if (!entry || !entry.available) {
+      numberStatus(`${number} 已被占用，请选择其他空闲编号。`, true);
+      return;
+    }
+    selectNumber(number);
+  }
+
+  function continueApplication() {
+    if (!state.selectedNumber) {
+      numberStatus('请先选择一个空闲号码。', true);
+      return;
+    }
+    if (!state.user) {
+      showToast('号码已选好。登录后会带到申请表，本次页面内保留。');
+      openAuth('login');
+      return;
+    }
+    showView('dashboard');
+    window.setTimeout(() => {
+      byId('site-form').scrollIntoView({ behavior: 'smooth', block: 'start' });
+      $('#site-form input[name="url"]').focus({ preventScroll: true });
+    }, 40);
+  }
+
   function updateAuthUI() {
     clear(refs.accountActions);
     if (!state.user) {
@@ -387,6 +559,7 @@
       if (node) node.hidden = key !== view;
     });
     state.currentView = view;
+    if (view === 'home' || view === 'dashboard') mountNumberPicker(view);
     $$('.main-nav a').forEach((link) => {
       link.setAttribute('aria-current', link.dataset.view === view && view === 'home' ? 'page' : 'false');
     });
@@ -468,53 +641,32 @@
     }
   }
 
-  function dnsRecord(site) {
-    const host = safeString(site && site.verificationHost).trim();
-    const value = safeString(site && site.verificationValue).trim();
-    const wrapper = createElement('div', { className: 'dns-record' });
-    const title = createElement('div', { className: 'dns-record-title' }, [
-      createElement('span', { text: '添加一条 TXT 记录' }),
-      createElement('span', { text: 'DNS' })
-    ]);
-    wrapper.append(title);
-    if (!host && !value) {
-      wrapper.append(createElement('p', { className: 'dns-help', text: '验证记录暂未从服务端返回，请稍后刷新申请记录。' }));
-      return wrapper;
-    }
-    const rows = [
-      ['主机', host || '服务端未返回'],
-      ['类型', 'TXT'],
-      ['值', value || '服务端未返回']
-    ];
-    rows.forEach(([label, text]) => {
-      const copy = makeButton('复制', 'copy-button', () => copyText(text, `${label}已复制。`));
-      wrapper.append(createElement('div', { className: 'dns-record-row' }, [
-        createElement('span', { className: 'dns-record-label', text: label }),
-        createElement('code', { className: 'dns-record-value', text }),
-        copy
-      ]));
-    });
-    wrapper.append(createElement('p', { className: 'dns-help', text: '请在域名服务商后台保存后，等待 DNS 生效，再点击「验证 DNS」。' }));
+  function hangingCode(site) {
+    const wrapper = createElement('div', { className: 'hanging-code' });
+    wrapper.append(createElement('p', { className: 'quiet-note', text: '把这段 HTML 放到申请网站并发布，确保访客可见，再提交人工审核。' }));
+    const code = footerCode(site);
+    wrapper.append(createElement('div', { className: 'code-box' }, [
+      createElement('code', { text: code }),
+      makeButton('复制悬挂代码', 'copy-button', () => copyText(code, '悬挂代码已复制，请放到申请网站。'))
+    ]));
     return wrapper;
   }
 
   function createMineCard(site) {
     const status = safeString(site && site.status).toLowerCase();
     const card = createElement('article', { className: 'site-card mine-site-card' });
-    const badge = statusBadge(status);
-    if (status === 'pending') badge.textContent = site.verifiedAt ? '已验证 · 待审核' : '待 DNS 验证';
+    const badge = statusBadge(status, site.submittedAt);
     const head = createElement('div', { className: 'site-card-head' }, [
       numberBlock(site, status !== 'approved'),
       badge
     ]);
     card.append(head, siteBody(site));
     card.append(metadata([
-      { label: '提交于', value: formatDate(site && site.createdAt) },
-      { label: '验证于', value: status === 'approved' ? formatDate(site && site.verifiedAt) : '' }
+      { label: '创建于', value: formatDate(site && site.createdAt) },
+      { label: '送审于', value: site.submittedAt ? formatDate(site.submittedAt) : '' },
+      { label: '通过于', value: status === 'approved' ? formatDate(site.approvedAt) : '' }
     ]));
-    if (status === 'pending') {
-      card.append(dnsRecord(site));
-    }
+    card.append(hangingCode(site));
     if (status === 'rejected') {
       const reason = safeString(site && site.rejectionReason).trim() || '管理员没有附上退回原因，请联系站点维护者。';
       card.append(createElement('div', { className: 'rejection-note' }, [
@@ -524,26 +676,27 @@
     }
     const footer = createElement('div', { className: 'site-card-footer' });
     const footerText = status === 'approved'
-      ? '已通过 DNS 验证与人工审核，已进入公开名录。'
+      ? '管理员人工检查挂码后通过，已进入公开名录。'
       : status === 'rejected'
-        ? '可删除这份申请，修改后重新提交。'
-        : '完成 DNS 验证后，管理员才可以审核。';
+        ? '请按驳回原因改正网站上的代码，再提交同一份申请。'
+        : site.submittedAt ? '已送审，等待管理员人工查看网站。' : '请先把编号链接挂到申请网站，完成后提交审核。';
     footer.append(createElement('span', { className: 'quiet-note', text: footerText }));
     const actions = createElement('div', { className: 'site-card-actions' });
-    if (status === 'pending' && !site.verifiedAt) {
-      const verify = makeButton('验证 DNS', 'button button-dark button-small', async () => {
-        setButtonBusy(verify, true, '查询 DNS…');
+    if ((status === 'pending' && !site.submittedAt) || status === 'rejected') {
+      const submit = makeButton(status === 'rejected' ? '已改正，重新提交' : '已挂好，提交审核', 'button button-dark button-small', async () => {
+        if (!window.confirm('请确认已在申请网站发布对应编号链接。现在提交给管理员人工审核吗？')) return;
+        setButtonBusy(submit, true, '提交审核中…');
         try {
-          await api(`/sites/${encodeURIComponent(safeString(site && site.id))}/verify`, { method: 'POST' });
-          showToast('DNS 验证成功，申请已进入审核队列。');
+          await api(`/sites/${encodeURIComponent(safeString(site.id))}/submit`, { method: 'POST', body: {} });
+          showToast('申请已送审，请等待管理员人工查看网站。');
           await loadMine();
         } catch (error) {
           showToast(friendlyError(error), 'error');
         } finally {
-          setButtonBusy(verify, false);
+          setButtonBusy(submit, false);
         }
       });
-      actions.append(verify);
+      actions.append(submit);
     }
     if (status === 'pending' || status === 'rejected') {
       const remove = makeButton('删除申请', 'button button-quiet button-small delete-button', async () => {
@@ -552,8 +705,9 @@
         setButtonBusy(remove, true, '删除中…');
         try {
           await api(`/sites/${encodeURIComponent(safeString(site && site.id))}`, { method: 'DELETE' });
-          showToast('申请已删除。');
+          showToast('申请已删除，号码已释放。');
           await loadMine();
+          await loadNumbers();
         } catch (error) {
           showToast(friendlyError(error), 'error');
         } finally {
@@ -579,7 +733,7 @@
       if (!data || !Array.isArray(data.sites)) throw new Error('申请记录返回格式异常，请稍后重试。');
       if (!data.sites.length) {
         setEmpty(refs.mineList, '你还没有提交过申请。完成上方表单，留下一颗属于你的星。', '填写申请', () => {
-          const input = $('#site-form input[name="domain"]');
+          const input = $('#site-form input[name="url"]');
           if (input) input.focus();
         });
         return;
@@ -593,13 +747,11 @@
   }
 
   function footerCode(site) {
-    const rawOrigin = safeString(window.location.origin);
-    const origin = rawOrigin && rawOrigin !== 'null' ? rawOrigin : '';
-    const query = safeString(site && (site.domain || site.number)).trim();
-    const href = `${origin}/` + (query ? `?search=${encodeURIComponent(query)}` : '') + '#public-query';
+    if (!site || !validNumber(site.number)) return '';
+    const origin = window.location.origin === 'null' ? '' : window.location.origin;
+    const href = `${origin}/${site.number}.html`;
     const escapeHtml = value => safeString(value).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-    const label = site ? `${formatNumber(site.number)} · 非官方纪念编号` : '星屿备案 · 非官方纪念编号';
-    return `<a href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer nofollow">${escapeHtml(label)}</a>`;
+    return `<a href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer">${escapeHtml(formatNumber(site.number))}</a>`;
   }
 
   function syncSearchUrl(value) {
@@ -625,27 +777,33 @@
     const formStatus = byId('site-form-status');
     const submit = form.querySelector('button[type="submit"]');
     const formData = new FormData(form);
-    const domain = safeString(formData.get('domain')).trim();
+    const number = safeString(formData.get('number')).trim();
+    const url = safeString(formData.get('url')).trim();
     const name = safeString(formData.get('name')).trim();
+    const webmasterName = safeString(formData.get('webmasterName')).trim();
     const description = safeString(formData.get('description')).trim();
     formStatus.textContent = '';
     formStatus.classList.remove('error');
-    if (!domain || !name) {
-      formStatus.textContent = '请先填写域名和网站名称。';
+    if (!validNumber(number) || !url || !name || !webmasterName) {
+      formStatus.textContent = '请先选择八位空闲号码，并填写网站网址、网站名称和站长名称。';
       formStatus.classList.add('error');
       return;
     }
-    setButtonBusy(submit, true, '提交中…');
+    setButtonBusy(submit, true, '创建申请中…');
     try {
-      await api('/sites', { method: 'POST', body: { domain, name, description } });
+      await api('/sites', { method: 'POST', body: { number, url, name, webmasterName, description } });
       form.reset();
+      state.selectedNumber = '';
+      syncSelectedNumber();
       byId('description-count').textContent = '0';
-      showToast('申请已创建。请按申请记录中的说明完成 DNS 验证。');
+      showToast('申请已创建。请复制下方悬挂代码，放到网站并发布，再提交审核。');
       await loadMine();
+      await loadNumbers();
     } catch (error) {
       formStatus.textContent = friendlyError(error);
       formStatus.classList.add('error');
       showToast(friendlyError(error), 'error');
+      if (error.status === 409) await loadNumbers();
     } finally {
       setButtonBusy(submit, false);
     }
@@ -664,22 +822,33 @@
       document.createTextNode(email)
     ]));
     card.append(metadata([
-      { label: '提交于', value: formatDate(site && site.createdAt) },
-      { label: '验证于', value: formatDate(site && site.verifiedAt) }
+      { label: '创建于', value: formatDate(site.createdAt) },
+      { label: '送审于', value: formatDate(site.submittedAt) }
     ]));
+    card.append(hangingCode(site));
+    const visit = createElement('a', { className: 'button button-outline button-small', text: '打开申请网站，人工检查 ↗', href: safeWebsiteUrl(site.url || site.domain), attributes: { target: '_blank', rel: 'noopener noreferrer' } });
+    card.append(visit);
+    const confirm = createElement('input', { type: 'checkbox', ariaLabel: '我已人工打开网站并确认悬挂了该编号链接' });
+    const confirmation = createElement('label', { className: 'manual-confirmation' }, [confirm, createElement('span', { text: '我已人工打开网站，并确认悬挂了上方编号链接且指向本站。' })]);
+    card.append(confirmation);
     const actions = createElement('div', { className: 'admin-card-actions' });
     const approve = makeButton('通过申请', 'button approve-button', async () => {
+      if (!confirm.checked) { showToast('请先人工查看申请网站并勾选确认。', 'error'); return; }
       setButtonBusy(approve, true, '审核中…');
       try {
-        await api(`/admin/sites/${encodeURIComponent(safeString(site && site.id))}/approve`, { method: 'POST' });
+        await api(`/admin/sites/${encodeURIComponent(safeString(site.id))}/approve`, { method: 'POST', body: { confirmed: true } });
         showToast('申请已通过，并加入公开名录。');
         await loadAdmin();
+        await loadPublic();
       } catch (error) {
         showToast(friendlyError(error), 'error');
       } finally {
         setButtonBusy(approve, false);
+        approve.disabled = !confirm.checked;
       }
     });
+    approve.disabled = true;
+    confirm.addEventListener('change', () => { approve.disabled = !confirm.checked; });
     const reject = makeButton('退回申请', 'button reject-button', () => {
       byId('reject-site-id').value = safeString(site && site.id);
       byId('reject-form').querySelector('[name="reason"]').value = '';
@@ -811,8 +980,19 @@
     byId('refresh-mine-button')?.addEventListener('click', loadMine);
     byId('refresh-admin-button')?.addEventListener('click', loadAdmin);
     byId('dashboard-logout-button')?.addEventListener('click', logout);
-    byId('hero-apply-button')?.addEventListener('click', () => showView('dashboard'));
-    byId('copy-footer-button')?.addEventListener('click', () => copyText(footerCode(), '页脚 HTML 已复制。'));
+    byId('hero-apply-button')?.addEventListener('click', () => scrollToSection('number-selection'));
+    byId('refresh-numbers-button')?.addEventListener('click', () => loadNumbers());
+    byId('number-continue-button')?.addEventListener('click', continueApplication);
+    byId('number-quick-form')?.addEventListener('submit', event => {
+      event.preventDefault();
+      const suffix = byId('quick-number-suffix').value.trim();
+      if (!/^\d{1,3}$/.test(suffix)) { numberStatus('请输入 0–999 的尾号。', true); return; }
+      quickChooseNumber(`2027${byId('quick-number-group').value}${suffix.padStart(3, '0')}`);
+    });
+    byId('number-full-form')?.addEventListener('submit', event => {
+      event.preventDefault();
+      quickChooseNumber(byId('quick-number-full').value.trim());
+    });
     byId('announcement-close')?.addEventListener('click', () => byId('announcement-close').closest('.announcement').setAttribute('hidden', ''));
     byId('description-count')?.closest('label')?.querySelector('textarea')?.addEventListener('input', (event) => {
       byId('description-count').textContent = String(event.target.value.length);
@@ -852,6 +1032,7 @@
     const initialSearch = new URLSearchParams(window.location.search).get('search')?.trim() || '';
     state.publicSearch = initialSearch.slice(0, 120);
     refs.searchInput.value = state.publicSearch;
+    loadNumbers(0, 1);
     await loadSession();
     loadPublic(1);
     if (window.location.hash === '#public-query' || state.publicSearch) scrollToSection('public-query');

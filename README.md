@@ -6,41 +6,47 @@
 
 ## 功能
 
-- 响应式中文首页；按域名、站点名称、编号查询公开名录；真实统计、分页与空状态。
-- 邮箱/昵称/密码注册，登录、退出；服务端会话与私有申请记录。
-- 提交站点并生成申请编号；通过 DNS TXT 验证域名所有权。
-- 管理员审核或驳回；仅通过的站点公开，申请者可以复制页脚链接代码。
-- 数据持久保存在 **Cloudflare D1**，不是浏览器 localStorage，也没有伪造的「已收录」示例数据。
-- **不需要 KV**：用户、哈希会话、申请、DNS 验证状态均保存在 D1，只需一个名为 `DB` 的 D1 绑定。
-- 全新空数据库的第一个成功注册用户自动成为管理员，后续注册用户为普通用户。
+- **8 位自主选号**：`20270000–20279999`，分表 0–9，分表按钮在号码表下方。每表 1,000 个号码，分页显示 100 个，支持输入三位尾号快速选择。
+- 填写网站网址、网站名称、**站长名称**和介绍；创建申请后号码立即占用，不与他人重复。浏览时单纯选中不会预留号码。
+- 创建申请后即可复制本站悬挂代码，放到自己网站，再点击「已挂好，提交审核」。**不再要求 DNS 验证，不自动抓取网站。**
+- 管理员人工打开网站查看代码，勾选确认后通过或填写原因驳回。只有通过的记录公开；被驳回可以挂好代码再提交，删除未通过申请会释放号码。
+- 编号详情页为 `/<8位号码>.html`，支持直接访问；首页支持域名、站点名称与编号查询。
+- 邮箱/昵称/密码注册登录，私有控制台；空数据库第一个成功注册者自动为管理员，后续为普通用户。
+- **Cloudflare Workers + D1 + Static Assets**，不再部署到 Pages。用户、哈希会话、申请、审核状态均存在 D1，**不需要 KV**，没有虚构的示例备案。
 
-## Cloudflare Pages 部署（GitHub 集成，推荐）
+## Cloudflare Workers 部署（GitHub 集成）
 
-### 1. 创建 Pages 项目
+### 1. 创建并初始化 D1
 
-在 Cloudflare 控制台进入 **Workers & Pages → Create application → Pages → Connect to Git**，选择本仓库 `wcvjk8tnz8-create/xingyu-icp`。注意选择 **Pages**，不是 Workers 应用，也不要只上传 `public/` 目录（否则不会包含服务器接口）。
+在 Cloudflare **Storage & Databases → D1** 创建 `xingyu-icp-db`，复制数据库 ID。使用 D1 Console 时按顺序执行：
+
+1. [`migrations/0001.sql`](migrations/0001.sql)：账号与旧表基础结构。
+2. [`migrations/0002.sql`](migrations/0002.sql)：选号、站长资料、挂码人工审核结构。**新部署必须执行两份，不能只执行 0001。**
+
+旧版已经执行 0001 的数据库只需要执行 0002；迁移会保存账号、会话、已有站点和审核状态，把旧 `id=1` 映射为 `20270000`、`id=2` 映射为 `20270001`，旧站长名称取账号昵称。超过 10,000 的旧站点 ID 无法映射，会拒绝迁移而不是静默丢数据；迁移前请备份。旧版悬挂链接需更换为新的八位编号链接。
+
+推荐使用下面的 `npm run db:migrate` 由 Wrangler 记录迁移版本；若此前在 Console 手动执行迁移，请不要不加检查地重复执行重建表 SQL。
+
+### 2. 从 GitHub 创建 Worker
+
+Cloudflare **Workers & Pages → Create application → Import a repository / Connect to Git**，选择 `wcvjk8tnz8-create/xingyu-icp`，创建 **Workers** 项目，不是 Pages。
 
 | 设置 | 值 |
 | --- | --- |
+| Worker name | `xingyu-icp`（若改名也要改 `wrangler.jsonc` 的 `name`） |
 | Production branch | `main` |
-| Framework preset | `None` |
-| Root directory | 留空（仓库根目录） |
+| Root directory | 留空 |
 | Build command | `npm run build` |
-| Build output directory | `public` |
-| 环境变量 | `NODE_VERSION` = `22.23.5` |
+| Deploy command | `npm run deploy` |
+| Build environment | `NODE_VERSION=22.23.5`；`D1_DATABASE_ID=你刚创建的数据库ID` |
 
-`functions/api/[[path]].js` 位于仓库根目录，Pages 会自动构建 Functions。`public/_routes.json` 只将 `/api/*` 交给 Functions，静态页面不会消耗动态调用。网站暂时未绑定数据库时会提示配置问题，不会假装申请成功。
+`D1_DATABASE_ID` 是资源标识，不是 API 密钥。部署命令先把此 ID 写入 `wrangler.jsonc`，再执行 `wrangler deploy`；也可以直接把仓库配置中全零 `database_id` 改成真实 ID。Cloudflare Git 集成所需构建授权由你在控制台提供，不要把 API 密钥提交仓库。
 
-### 2. 创建数据库并初始化
+配置会建立 D1 绑定 **`DB`** 和静态资源绑定 **`ASSETS`**。`src/index.js` 是 Worker 入口，`public` 是静态资源目录；**Workers 不填写 Pages 的 output directory 或 preset。**`/api/*` 和 `/2027*.html` 先走 Worker，其他静态页面直接由 Static Assets 返回。无需 KV/R2，也无需外部服务。
 
-1. 控制台 **Storage & Databases → D1 → Create database**，创建 `xingyu-icp-db`。
-2. 进入此数据库的 Console，执行仓库文件 [`migrations/0001.sql`](migrations/0001.sql) 的全部 SQL。
-3. 回到 Pages 项目 **Settings → Bindings → Add → D1 database**：
-   - Variable name / Binding name：**`DB`**（大写）。
-   - Database：选择 `xingyu-icp-db`。
-4. 保存后在 Deployments 中 **Retry deployment / Redeploy**。绑定在重新部署后才会生效。
+若网站已建立绑定但提示数据库结构问题，请确认迁移 0002 已执行。使用自定义域名后，申请者复制的悬挂链接会自动采用访问网站的真实域名。
 
-生产环境与 Preview 可分别绑定不同数据库。不要让不可信分支的预览部署访问生产数据库。数据库 ID 是资源标识，不是 API 密钥；本项目运行不需要 GitHub 或 Cloudflare API 令牌。
+生产与预览应分开数据库，不要让不可信分支访问生产数据库。更新源码并重新部署才会更新服务，迁移不会由 HTTP 请求自动执行。
 
 ### 3. 首位注册用户自动成为管理员
 
@@ -58,7 +64,20 @@ WHERE id = (SELECT MIN(id) FROM users)
 
 刷新页面或重新登录后可进入「审核台」。仍支持站长通过 D1 显式为指定账号设置 `is_admin`；不会因为现有管理员被撤销就把下一位注册用户自动提升为管理员。
 
-申请者添加 `_xingyu-icp.<完整域名>` 的 TXT 记录并完成验证，管理员才可以通过申请。DNS 控制台的主机名通常需要去掉所属 zone 后缀，例如 `notes.example.com` 在 `example.com` 区域中填写 `_xingyu-icp.notes`；TXT 的值从申请记录完整复制。DNS 验证使用固定的 Cloudflare DNS-over-HTTPS 服务，不抓取申请者提供的网址。
+## 申请与人工审核
+
+1. 申请者从下方 0–9 分表选择空号码，填写网站网址、网站名称、站长名称并创建申请。
+2. 复制申请记录提供的代码，添加到申请网站，确保访客能看到。示例（换成你自己的站点域名和选定号码）：
+
+```html
+<a href="https://你的备案站域名/20271234.html" target="_blank" rel="noopener noreferrer">星屿ICP备20271234号</a>
+```
+
+3. 挂好后点击「已挂好，提交审核」。这一步只是提交，不是假装系统已验证代码。
+4. 你登录管理员账号进入审核台，**亲自打开申请网址**，查看悬挂链接的号码和指向是否正确，勾选人工确认后通过，或者填写明确原因驳回。
+5. 通过后号码页公开；通过前 `/<号码>.html` 只显示暂无公开记录，不泄露申请资料。挂码要求在审核前完成，因此创建后就能复制代码。
+
+本站不会自动抓取申请网站或运行其代码，也不要求 DNS 记录。人工确认不代表所有权的技术验证或网站安全保证。
 
 ## 本地开发与检查
 
@@ -73,21 +92,31 @@ npm run dev
 
 `npm run dev` 在 `http://localhost:8788` 启动静态页面和真实接口，使用 Node 内置 SQLite 创建 `local.sqlite`，不需要 Cloudflare 账号。此服务仅用于开发，不是生产运行方式或完整的 Cloudflare 运行时仿真。可通过 `PORT` 与 `LOCAL_DB` 调整端口和本地数据库路径，数据库不会提交到 Git。
 
-也可以在支持 workerd 的常规电脑上使用 `npm run dev:pages`，并用 Wrangler 初始化本地 D1。若使用 Wrangler CLI 管理远端数据库，复制 `wrangler.example.jsonc` 为 `wrangler.jsonc`、填入实际 D1 ID 后运行：
+也可以在支持 workerd 的常规电脑上运行：
 
 ```sh
-npx wrangler d1 migrations apply xingyu-icp-db --remote
+npm run db:migrate:local
+npm run dev:workers
 ```
 
-无需创建或提交 `wrangler.jsonc` 就能使用上面的 Pages 控制台部署路径。
+通过 Wrangler 管理远端 D1 或部署时，先在 `wrangler.jsonc` 填入实际 D1 ID（或设置 `D1_DATABASE_ID`）：
+
+```sh
+npx wrangler login
+npm run db:migrate
+npm run deploy
+```
+
+`npm run deploy:check` 只做 dry-run 打包，不部署、不修改云端资源。GitHub CI 会自动运行全部测试、构建和 Worker dry-run。
 
 ## 安全与当前边界
 
 - 密码使用随机盐和 PBKDF2，不保存明文密码；会话令牌只通过 HttpOnly Cookie 返回，数据库存其散列。
 - HTTPS 上 Cookie 使用 Secure 和 SameSite；写接口做同源校验，查询使用 SQL 参数绑定。
-- 私有接口检查登录与所有权；公开接口不暴露账号邮箱、验证值和待审/驳回数据。
+- 私有接口检查登录与所有权；公开接口不暴露账号邮箱和待挂码/待审/驳回资料；公开编号占用状态不包含申请者身份。
+- 号码和域名由 D1 唯一约束防止重复；待审核申请占用号码，不设自动过期。管理员只能人工确认挂码，不能自动证明域名所有权。
 - 当前版本**不进行邮箱验证，也不提供密码找回**，注册页会明确提示；请勿复用重要账户密码。
 - 当前版本适合小型站点，不提供用户自助编辑已通过记录、付费选靓号、邮件通知或自动内容审查。
 - 对外运营时，建议在 Cloudflare 加上 WAF/速率限制，并补充站点运营方联系方式与实际隐私政策；自行审核违法、侵权及冒用站点。
 
-Cloudflare 文档：[Pages Functions](https://developers.cloudflare.com/pages/functions/) · [D1 绑定](https://developers.cloudflare.com/pages/functions/bindings/#d1-databases)。
+Cloudflare 文档：[Workers Static Assets](https://developers.cloudflare.com/workers/static-assets/) · [Workers Builds](https://developers.cloudflare.com/workers/ci-cd/builds/) · [D1 迁移](https://developers.cloudflare.com/d1/reference/migrations/)。

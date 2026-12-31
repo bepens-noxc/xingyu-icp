@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#e9f0ed">
   <meta name="description" content="星屿备案：非官方、非法律备案的个人网站纪念编号系统。">
   <title>星屿备案 · 给网址一枚温柔的纪念编号</title>
-  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="style.css?v=3">
 </head>
 <body>
   <a class="skip-link" href="#main-content">跳到主要内容</a>
@@ -49,6 +49,39 @@
 
     <main id="main-content">
       <section class="page-view" id="home-view" aria-labelledby="hero-title">
+        <section class="number-section section-wrap" id="number-selection" aria-labelledby="number-title">
+          <div class="section-heading heading-row">
+            <div><p class="eyebrow">CHOOSE YOUR COORDINATE / 2027</p><h2 id="number-title">先挑一枚小站的编号</h2></div>
+            <p class="section-aside">20270000–20279999<br>10 个分表，每表 1,000 个编号</p>
+          </div>
+          <p class="number-intro">公开浏览，无需登录。选中空闲号码后，登录填写资料，再把编号链接悬挂在自己的网站，交由管理员亲自阅读。</p>
+          <div id="home-number-slot">
+            <div class="number-picker" id="number-picker">
+              <div class="number-toolbar">
+                <p id="number-table-summary" role="status">正在读取 0 分表……</p>
+                <button class="button button-quiet button-small" id="refresh-numbers-button" type="button">刷新号码</button>
+              </div>
+              <ul class="number-legend" aria-label="号码状态图例"><li><span class="legend-dot available" aria-hidden="true"></span>空闲，可选</li><li><span class="legend-dot occupied" aria-hidden="true"></span>已占用</li><li><span class="legend-dot selected" aria-hidden="true"></span>当前选中</li></ul>
+              <div class="number-grid" id="number-grid" aria-label="当前分表号码，每页 100 个" aria-busy="true"><div class="loading-state"><span class="loading-mark" aria-hidden="true"></span><p>正在读取真实号码状态……</p></div></div>
+              <div class="number-group-switch" aria-label="切换 0–9 分表，位于号码表下方">
+                <p class="picker-label">选择分表 <span>2027 + 分表 + 3 位尾号</span></p>
+                <div class="number-group-tabs" id="number-group-tabs" role="group" aria-label="10 个号码分表"></div>
+              </div>
+              <nav class="pagination number-pagination" id="number-pagination" aria-label="号码分页，每页 100 个"></nav>
+              <div class="number-quick-area">
+                <form class="number-quick-form" id="number-quick-form">
+                  <p class="picker-label">按尾号快速选择</p>
+                  <div class="number-quick-fields"><span class="number-year">2027</span><label class="field"><span>分表</span><select id="quick-number-group" name="group" aria-label="快速选择分表"><option value="0">0</option><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="5">5</option><option value="6">6</option><option value="7">7</option><option value="8">8</option><option value="9">9</option></select></label><label class="field"><span>3 位尾号</span><input id="quick-number-suffix" name="suffix" type="text" inputmode="numeric" pattern="[0-9]{1,3}" maxlength="3" autocomplete="off" placeholder="000" required></label><button class="button button-outline" type="submit">选号</button></div>
+                  <small>输入 0–999，自动补足 3 位尾号；会读取所在页确认是否空闲。</small>
+                </form>
+                <form class="number-full-form" id="number-full-form"><label class="field" for="quick-number-full"><span>或输入完整 8 位编号</span><input id="quick-number-full" name="number" type="text" inputmode="numeric" pattern="2027[0-9]{4}" minlength="8" maxlength="8" autocomplete="off" placeholder="2027 + 分表 + 尾号" required></label><button class="button button-outline" type="submit">定位选号</button></form>
+              </div>
+              <p class="form-status" id="number-picker-status" role="status" aria-live="polite"></p>
+              <div class="number-selection-result"><strong id="selected-number-display" aria-live="polite">尚未选择编号</strong><button class="button button-dark" id="number-continue-button" type="button" disabled>选好号码，继续填写 →</button></div>
+              <p class="selection-warning">选中不等于预留。只有服务端成功创建申请才占用编号；若号码被抢先申请，请刷新后重新选择。登录前选中的号码会在本次页面中保留，刷新页面后需重新选号。</p>
+            </div>
+          </div>
+        </section>
         <div class="hero section-wrap">
           <div class="hero-copy">
             <p class="eyebrow"><span class="eyebrow-line"></span>给长期写作的人，一点可见的坐标</p>
@@ -58,7 +91,7 @@
               <a class="button button-dark" href="#public-query" data-scroll="public-query">查找星屿编号 <span aria-hidden="true">↗</span></a>
               <button class="button button-outline" type="button" id="hero-apply-button">申请一个编号</button>
             </div>
-            <p class="hero-microcopy">开放查询 · 人工审核 · 仅收录已验证的域名</p>
+            <p class="hero-microcopy">公开选号 · 先挂编号链接 · 人工审核收录</p>
           </div>
           <div class="hero-art" aria-label="一枚漂浮在星屿轨道上的星星图案" role="img">
             <svg class="constellation" viewBox="0 0 520 410" aria-hidden="true">
@@ -129,16 +162,16 @@
               <p class="eyebrow">A SMALL CEREMONY / 02</p>
               <h2 id="about-title">给网址一份小小的档案</h2>
             </div>
-            <p class="section-aside">不评判流量，不颁发权威。<br>只确认你确实拥有它。</p>
+            <p class="section-aside">不评判流量，不颁发权威。<br>认真阅读每个小站的链接。</p>
           </div>
           <div class="steps-grid">
-            <article class="step-card"><span class="step-number">01</span><h3>注册一枚身份</h3><p>使用邮箱、昵称与密码建立你的星屿账户。没有邮件验证，也不提供密码找回，请妥善保存密码。</p></article>
-            <article class="step-card"><span class="step-number">02</span><h3>提交你的站点</h3><p>填写域名与站点名称。系统会生成一条 DNS TXT 验证记录，证明这片小小的网络土地属于你。</p></article>
-            <article class="step-card"><span class="step-number">03</span><h3>等待人工阅读</h3><p>完成 DNS 验证后提交审核。管理员会阅读申请，确认后才会生成公开的星屿纪念编号。</p></article>
+            <article class="step-card"><span class="step-number">01</span><h3>挑一枚编号</h3><p>在首页切换 0–9 分表，或输入尾号选择空闲号码。登录后填写网站网址、网站名称与站长名称，创建申请。</p></article>
+            <article class="step-card"><span class="step-number">02</span><h3>把编号挂在小站</h3><p>申请创建后立即复制专属 HTML 链接，放到你填写的网站页面上。挂好后点击「已挂好，提交审核」。</p></article>
+            <article class="step-card"><span class="step-number">03</span><h3>等待人工阅读</h3><p>管理员亲自打开网站，确认悬挂了对应编号链接后批准或驳回。通过后，编号详情页与公开名录即可访问。</p></article>
           </div>
           <div class="about-note">
             <span class="note-symbol" aria-hidden="true">✳</span>
-            <p>星屿备案的「通过」意味着：你的域名通过了本站的所有权验证与人工审核。<strong>它不是工信部备案，不是法律资质，也不代表任何官方背书。</strong></p>
+            <p>星屿备案的「通过」只表示：管理员已人工查看网站并确认悬挂了对应链接。<strong>它不是工信部备案，不是法律资质，也不代表任何官方背书。</strong></p>
           </div>
         </section>
 
@@ -159,7 +192,7 @@
         <div class="page-intro">
           <p class="eyebrow">YOUR CONSTELLATION / PRIVATE</p>
           <div class="heading-row">
-            <div><h1 id="dashboard-title">我的星屿</h1><p class="page-lede">管理你的纪念编号申请，完成 DNS 验证后提交人工审核。</p></div>
+            <div><h1 id="dashboard-title">我的星屿</h1><p class="page-lede">选择编号，创建申请，悬挂链接，再提交管理员人工审核。</p></div>
             <button class="button button-quiet" type="button" id="dashboard-logout-button">退出登录</button>
           </div>
         </div>
@@ -167,14 +200,17 @@
           <div class="dashboard-main">
             <section class="panel apply-panel" aria-labelledby="apply-title">
               <div class="panel-heading"><div><p class="eyebrow">NEW APPLICATION</p><h2 id="apply-title">申请一个星屿编号</h2></div><span class="panel-count">由你开始</span></div>
-              <p class="panel-description">填写你实际拥有的域名。提交后，请按下方说明添加 TXT 记录完成验证。</p>
+              <p class="panel-description">首页选中的号码会带到这里；也可以在下方重新选号。创建申请后即可复制挂码，不必等审核通过。</p>
+              <div id="dashboard-number-slot"></div>
               <form id="site-form" class="site-form">
+                <label class="field"><span>申请编号 <b>（必填）</b></span><input id="application-number" name="number" type="text" readonly required pattern="2027[0-9]{4}" placeholder="请先选择空闲的 8 位编号" aria-describedby="application-number-hint"><small id="application-number-hint">选中未提交不保证预留，创建申请以服务端实际结果为准。</small></label>
+                <label class="field"><span>网站网址 <b>（必填）</b></span><input name="url" type="url" inputmode="url" autocomplete="url" placeholder="https://你的网站/" maxlength="2048" required><small>填写完整 http:// 或 https:// 网页地址；管理员会亲自打开此页面查看悬挂链接。</small></label>
                 <div class="field-row">
-                  <label class="field"><span>网站域名</span><input name="domain" type="text" inputmode="url" autocomplete="url" placeholder="例如：notes.example.com" maxlength="253" required><small>不需要填写 http:// 或 https://</small></label>
-                  <label class="field"><span>网站名称</span><input name="name" type="text" autocomplete="organization" placeholder="例如：南风来信" maxlength="80" required></label>
+                  <label class="field"><span>网站名称 <b>（必填）</b></span><input name="name" type="text" autocomplete="organization" placeholder="例如：南风来信" maxlength="80" required></label>
+                  <label class="field"><span>站长名称 <b>（必填）</b></span><input name="webmasterName" type="text" autocomplete="nickname" placeholder="希望读者如何称呼你" maxlength="40" required></label>
                 </div>
                 <label class="field"><span>一句话介绍 <b>（可选）</b></span><textarea name="description" rows="3" maxlength="280" placeholder="写下这个小站正在记录的事情……"></textarea><small class="char-hint"><span id="description-count">0</span>/280</small></label>
-                <div class="form-actions"><button class="button button-dark" type="submit">生成申请 <span aria-hidden="true">→</span></button><span class="form-status" id="site-form-status" role="status"></span></div>
+                <div class="form-actions"><button class="button button-dark" type="submit">创建申请，获取挂码 <span aria-hidden="true">→</span></button><span class="form-status" id="site-form-status" role="status"></span></div>
               </form>
             </section>
 
@@ -184,21 +220,21 @@
             </section>
           </div>
           <aside class="dashboard-side">
-            <section class="panel dns-panel" aria-labelledby="dns-title">
-              <p class="eyebrow">DNS VERIFICATION</p>
-              <h2 id="dns-title">验证说明</h2>
-              <ol class="dns-steps">
-                <li>在下方申请记录中找到 TXT 主机和值。</li>
-                <li>登录你的域名服务商，添加一条 <strong>TXT</strong> 记录。</li>
-                <li>等待 DNS 生效后，回到这里点击「验证 DNS」。</li>
+            <section class="panel hanging-panel" aria-labelledby="hanging-title">
+              <p class="eyebrow">A LINK, THEN A HUMAN REVIEW</p>
+              <h2 id="hanging-title">把小站连到星屿</h2>
+              <ol class="hanging-steps">
+                <li>创建申请后，立即复制申请记录中的专属 HTML 挂码。</li>
+                <li>把链接放到申请填写的网站页面上，发布保存，确保访客可见。</li>
+                <li>点击「已挂好，提交审核」，由管理员亲自打开网站确认。</li>
               </ol>
-              <p class="quiet-note">不同服务商的生效时间不同，通常需要几分钟。星屿只读取公开 DNS，不会要求你的域名密码。</p>
+              <p class="quiet-note">尚未提交审核的申请显示「待挂码」。被驳回后，请按原因改正网站上的链接，再重新提交同一份申请。</p>
             </section>
             <section class="panel footer-code-panel" aria-labelledby="footer-code-title">
               <p class="eyebrow">A GENTLE FOOTER</p>
               <h2 id="footer-code-title">给小站留一枚书签</h2>
-              <p>审核通过后，可以把这段 HTML 放到你的网站页脚。它只是一份友好的互相指引，不构成任何官方认证。</p>
-              <div class="code-box"><code id="footer-code"></code><button class="copy-button" type="button" id="copy-footer-button">复制代码</button></div>
+              <p>每份申请记录都有对应的完整代码与复制按钮。申请创建后即可悬挂；审核通过后，链接会指向独立编号详情页。</p>
+              <p class="quiet-note">只有申请创建成功的编号才能用于挂码。星屿链接只是友好的互相指引，不构成任何官方认证。</p>
             </section>
           </aside>
         </div>
@@ -207,7 +243,7 @@
       <section class="page-view admin-view section-wrap" id="admin-view" hidden aria-labelledby="admin-title">
         <div class="page-intro">
           <p class="eyebrow">STEWARD DESK / ADMIN</p>
-          <div class="heading-row"><div><h1 id="admin-title">审核台</h1><p class="page-lede">读过每一份申请，再决定是否把它留在公开星图里。</p></div><button class="button button-quiet" type="button" id="refresh-admin-button">刷新列表</button></div>
+          <div class="heading-row"><div><h1 id="admin-title">审核台</h1><p class="page-lede">这里只显示已提交的待审核申请。请亲自打开网站确认悬挂链接，勾选人工确认后才能通过。</p></div><button class="button button-quiet" type="button" id="refresh-admin-button">刷新列表</button></div>
         </div>
         <section class="panel admin-panel" aria-labelledby="pending-title">
           <div class="panel-heading"><div><p class="eyebrow">PENDING REVIEW</p><h2 id="pending-title">待审核申请</h2></div><span class="panel-count" id="pending-count">—</span></div>
@@ -246,7 +282,7 @@
           <label class="field"><span>昵称</span><input name="name" type="text" autocomplete="nickname" minlength="2" maxlength="40" required placeholder="例如：南风"></label>
           <label class="field"><span>密码</span><input name="password" type="password" autocomplete="new-password" minlength="10" maxlength="128" required placeholder="至少 10 个字符"></label>
           <label class="field"><span>确认密码</span><input name="passwordConfirm" type="password" autocomplete="new-password" minlength="10" maxlength="128" required placeholder="再输入一次密码"></label>
-          <p class="auth-note">本站没有邮件验证，也不提供密码找回。请使用你能长期保存的密码。</p>
+          <p class="auth-note">本站没有邮件验证，也不提供密码找回。请使用你能长期保存的密码。首位成功注册的用户为管理员，可在审核台人工审核。</p>
           <p class="auth-error" id="register-error" role="alert"></p>
           <button class="button button-dark button-wide" type="submit">创建账户 <span aria-hidden="true">→</span></button>
         </form>
@@ -260,13 +296,13 @@
       <div class="dialog-heading"><p class="eyebrow">RETURN WITH CARE</p><h2 id="reject-title">退回这份申请</h2><p>请写下清楚、克制的退回原因，申请人会在控制台看到它。</p></div>
       <form id="reject-form" class="auth-form">
         <input type="hidden" name="siteId" id="reject-site-id">
-        <label class="field"><span>退回原因</span><textarea name="reason" rows="5" maxlength="500" required placeholder="例如：请先完成 DNS TXT 验证后再提交审核。"></textarea><small>最多 500 个字符。</small></label>
+        <label class="field"><span>退回原因</span><textarea name="reason" rows="5" maxlength="500" required placeholder="例如：未在填写的网址看到该编号链接，请修改链接目标并发布后重新提交。"></textarea><small>最多 500 个字符。</small></label>
         <p class="auth-error" id="reject-error" role="alert"></p>
         <button class="button button-dark button-wide" type="submit">确认退回 <span aria-hidden="true">→</span></button>
       </form>
     </div>
   </dialog>
   <div class="toast" id="toast" role="status" aria-live="polite" aria-atomic="true"></div>
-  <script src="app.js?v=2" defer></script>
+  <script src="app.js?v=3" defer></script>
 </body>
 </html>
