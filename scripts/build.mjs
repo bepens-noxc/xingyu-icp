@@ -7,7 +7,7 @@ for (const file of required) {
   if (!existsSync(file)) throw new Error(`缺少部署文件：${file}`);
   if (!readFileSync(file).length) throw new Error(`部署文件为空：${file}`);
 }
-for (const file of ['public/app.js', 'src/index.js', 'src/api.js', 'scripts/configure.mjs', 'scripts/dev.mjs']) {
+for (const file of ['public/app.js', 'src/index.js', 'src/api.js', 'scripts/configure.mjs', 'scripts/deploy-ci.mjs', 'scripts/dev.mjs']) {
   execFileSync(process.execPath, ['--check', resolve(file)], { stdio: 'inherit' });
 }
 const config = JSON.parse(readFileSync('wrangler.jsonc', 'utf8').replace(/^\s*\/\/.*$/gm, ''));

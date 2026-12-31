@@ -14,7 +14,34 @@
 - 邮箱/昵称/密码注册登录，私有控制台；空数据库第一个成功注册者自动为管理员，后续为普通用户。
 - **Cloudflare Workers + D1 + Static Assets**，不再部署到 Pages。用户、哈希会话、申请、审核状态均存在 D1，**不需要 KV**，没有虚构的示例备案。
 
-## Cloudflare Workers 部署（GitHub 集成）
+## GitHub Actions 自动部署 Workers（推荐）
+
+已配置 [`.github/workflows/ci.yml`](.github/workflows/ci.yml)：
+
+- 推送 `main` → 安装依赖 → 全部测试 → 构建 → Worker dry-run 打包 → 部署正式 Worker。
+- Pull Request **仅测试，不读取部署凭据、不部署**。
+- 支持 **Actions → Test and Deploy Workers → Run workflow** 手动发布 `main`，添加 Secrets 后不必再改代码。
+- 正式部署串行运行，不中途取消；旧提交不会在更新提交后重新覆盖生产。
+
+### 只需配置一次的 3 个 Secrets
+
+在仓库 [Settings → Secrets and variables → Actions](https://github.com/wcvjk8tnz8-create/xingyu-icp/settings/secrets/actions) → **New repository secret** 添加：
+
+| Secret 名称（必须完全一致） | 内容 |
+| --- | --- |
+| `CLOUDFLARE_API_TOKEN` | Cloudflare API Token，使用 **Edit Cloudflare Workers** 模板，仅授权目标账户 |
+| `CLOUDFLARE_ACCOUNT_ID` | Cloudflare 账户 ID，32 位十六进制；不是 Zone ID |
+| `D1_DATABASE_ID` | 已创建 D1 数据库的 UUID；不是数据库名称 |
+
+不要把 Token 发到聊天或写进仓库。账号 ID、数据库 ID 也可统一放在 Secrets。无需为 GitHub Actions 设置 `NODE_VERSION`（已在工作流固定为 `22.23.5`），不需要 KV Secret 或第三方 Action。配置脚本会把 D1 ID 写入 runner 的临时检出配置，**不会提交回 GitHub**。
+
+**首次部署之前**，先创建并初始化 D1：执行下方的 `0001.sql`、`0002.sql`；已经初始化的不要重复执行。自动部署 **只发布 Worker 与静态资源，不自动运行数据库迁移**，避免对手动初始化的旧库重复重建表。以后新增迁移需先审核、备份，再单独执行。
+
+如果 Secrets 未配置或格式不正确，工作流会明确显示 **未部署**、列出缺少的 Secret 名称，并跳过部署 job；测试仍可正常通过。添加 Secrets 后手动 Run workflow 或推送 main，即可触发实际部署。若设置了审批规则，也需要批准 GitHub 要求的运行。
+
+Worker 名称由 `wrangler.jsonc` 的 `name` 决定，默认 `xingyu-icp`。通过 GitHub Actions 部署不需要额外连接 Cloudflare Workers Builds；若以前连接过 Builds，请关闭其自动构建，避免同一次推送部署两次。
+
+## Cloudflare Workers 控制台部署（备选）
 
 ### 1. 创建并初始化 D1
 

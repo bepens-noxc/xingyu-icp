@@ -15,7 +15,7 @@
     {
       "binding": "DB",
       "database_name": "xingyu-icp-db",
-      // 部署前替换为真实 D1 ID，或在 Workers Builds 设置 D1_DATABASE_ID 环境变量。
+      // 部署前替换为真实 D1 ID，或设置 GitHub Actions Secret / Builds 环境变量 D1_DATABASE_ID。
       "database_id": "00000000-0000-0000-0000-000000000000",
       "migrations_dir": "migrations"
     }
