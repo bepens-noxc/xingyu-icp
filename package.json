@@ -1,0 +1,15 @@
+{
+  "name": "xingyu-icp",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "星屿备案：适配 Cloudflare Pages 与 D1 的非官方网站纪念编号系统",
+  "engines": { "node": ">=22.19.0" },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "test": "node --test tests/*.test.mjs",
+    "dev": "node scripts/dev.mjs",
+    "dev:pages": "wrangler pages dev public --d1=DB"
+  },
+  "devDependencies": { "wrangler": "4.177.0" }
+}

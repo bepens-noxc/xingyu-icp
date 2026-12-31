@@ -1,0 +1,15 @@
+{
+  // 可选：只有要使用 Wrangler CLI 时才复制为 wrangler.jsonc。
+  // 使用 Pages GitHub 集成时不需要此文件，在控制台添加 DB 绑定即可。
+  "name": "xingyu-icp",
+  "pages_build_output_dir": "./public",
+  "compatibility_date": "2026-12-01",
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "xingyu-icp-db",
+      "database_id": "REPLACE_WITH_YOUR_D1_DATABASE_ID",
+      "migrations_dir": "migrations"
+    }
+  ]
+}
