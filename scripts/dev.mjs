@@ -1,8 +1,8 @@
-// 本地开发专用；生产 Worker 入口是 src/index.js，不部署此脚本。
+// 本地开发专用；生产 Worker 入口是 src/index.ts，不部署此脚本。
 import { createServer } from 'node:http';
 import { readFileSync, existsSync, statSync } from 'node:fs';
 import { resolve, extname } from 'node:path';
-import worker from '../src/index.js';
+import worker from '../src/index.ts';
 import { D1Mock } from '../tests/d1-mock.mjs';
 
 const DB = new D1Mock(process.env.LOCAL_DB || 'local.sqlite').migrate();

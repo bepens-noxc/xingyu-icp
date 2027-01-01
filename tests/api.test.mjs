@@ -2,7 +2,7 @@ import test, { before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { D1Mock } from './d1-mock.mjs';
-import { onRequest, normalizeDomain, normalizeWebsiteURL } from '../src/api.js';
+import { onRequest, normalizeDomain, normalizeWebsiteURL } from '../src/api.ts';
 
 const realFetch = globalThis.fetch;
 before(() => { globalThis.fetch = async () => { throw new Error('External network forbidden in API tests'); }; });

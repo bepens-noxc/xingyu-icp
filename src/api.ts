@@ -1,3 +1,6 @@
+import type { ApiContext, UserRow, UserIdentityRow, UserView, SiteRow, AdminSiteRow, PublicSiteRow, PublicSite, OwnerSite, AdminSite, WebsiteURL, NumbersResponse, PublicResponse, JsonObject } from './types.ts';
+import { databaseHealth } from './health.ts';
+
 // Cloudflare Workers + D1. The Worker entry delegates API requests to onRequest.
 const COOKIE = '__Host-xingyu_session';
 const SESSION_SECONDS = 14 * 24 * 60 * 60;
@@ -10,14 +13,16 @@ const nowISO = () => new Date().toISOString();
 const nowSeconds = () => Math.floor(Date.now() / 1000);
 
 class ApiError extends Error {
-  constructor(status, message, headers = {}) {
+  readonly status: number;
+  readonly headers: Record<string, string>;
+  constructor(status: number, message: string, headers: Record<string, string> = {}) {
     super(message);
     this.status = status;
     this.headers = headers;
   }
 }
 
-function json(body, status = 200, headers = {}) {
+function json(body: unknown, status = 200, headers: Record<string, string> = {}): Response {
   return new Response(JSON.stringify(body), {
     status,
     headers: {
@@ -30,13 +35,13 @@ function json(body, status = 200, headers = {}) {
   });
 }
 
-function method(request, allowed) {
+function method(request: Request, allowed: string): void {
   if (request.method !== allowed) {
     throw new ApiError(405, '此接口不支持该请求方法。', { Allow: allowed });
   }
 }
 
-function requireOrigin(request, url) {
+function requireOrigin(request: Request, url: URL): void {
   // All writes, including login and logout, require an explicit same-origin header.
   const origin = request.headers.get('Origin');
   if (!origin || origin !== url.origin) {
@@ -48,17 +53,18 @@ function requireOrigin(request, url) {
   }
 }
 
-export async function onRequest(context) {
+export async function onRequest(context: ApiContext): Promise<Response> {
   try {
     const { request, env } = context;
     const url = new URL(request.url);
+    if (url.pathname === "/api/health" && request.method === "GET") return databaseHealth(env);
     if (!env?.DB || typeof env.DB.prepare !== 'function' || typeof env.DB.batch !== 'function') {
       throw new ApiError(503, '数据库尚未配置：请绑定名为 DB 的 Cloudflare D1 数据库并执行迁移。');
     }
     if (!['GET', 'HEAD', 'OPTIONS'].includes(request.method)) requireOrigin(request, url);
     const db = env.DB;
     const path = url.pathname.replace(/\/+$/, '') || '/';
-    let cachedUser;
+    let cachedUser: UserView | null | undefined;
     const currentUser = async () => {
       if (cachedUser === undefined) cachedUser = await sessionUser(db, request);
       return cachedUser;
@@ -105,7 +111,8 @@ export async function onRequest(context) {
         if (isUnique(error, 'users.email')) throw new ApiError(409, '此邮箱已注册，请直接登录。');
         throw error;
       }
-      const row = await db.prepare('SELECT id, email, name, is_admin FROM users WHERE email = ?').bind(email).first();
+      const row = await db.prepare('SELECT id, email, name, is_admin FROM users WHERE email = ?').bind(email).first<UserIdentityRow>();
+      if (!row) throw new Error('User insert failed');
       return json({ user: userView(row) }, 201, { 'Set-Cookie': sessionCookie(token, request) });
     }
     if (path === '/api/login') {
@@ -113,7 +120,7 @@ export async function onRequest(context) {
       const body = await readJson(request, ['email', 'password']);
       const email = validateEmail(body.email);
       const password = validatePassword(body.password);
-      const row = await db.prepare('SELECT * FROM users WHERE email = ?').bind(email).first();
+      const row = await db.prepare('SELECT * FROM users WHERE email = ?').bind(email).first<UserRow>();
       // Do comparable work for unknown accounts; never distinguish wrong email/password.
       const candidate = await hashPassword(password, row?.password_salt || '00'.repeat(16), row?.password_iterations || PBKDF2_ITERATIONS);
       if (!row || !constantTimeEqual(candidate, row.password_hash)) {
@@ -147,14 +154,14 @@ export async function onRequest(context) {
     let match = /^\/api\/records\/(2027\d{4})$/.exec(path);
     if (match) {
       method(request, 'GET');
-      const row = await db.prepare("SELECT * FROM sites WHERE number = ? AND status = 'approved'").bind(match[1]).first();
+      const row = await db.prepare("SELECT * FROM sites WHERE number = ? AND status = 'approved'").bind(match[1]).first<SiteRow>();
       if (!row) throw new ApiError(404, '备案不存在或尚未批准。');
       return json({ site: publicSite(row) });
     }
     if (path === '/api/mine') {
       method(request, 'GET');
       const user = await requireUser();
-      const result = await db.prepare('SELECT * FROM sites WHERE user_id = ? ORDER BY id DESC').bind(user.id).all();
+      const result = await db.prepare('SELECT * FROM sites WHERE user_id = ? ORDER BY id DESC').bind(user.id).all<SiteRow>();
       return json({ sites: result.results.map(ownerSite) });
     }
     if (path === '/api/sites') {
@@ -175,7 +182,8 @@ export async function onRequest(context) {
         if (isUnique(error, 'sites.domain')) throw new ApiError(409, '此域名已有申请或备案，请勿重复提交。');
         throw error;
       }
-      const row = await db.prepare('SELECT * FROM sites WHERE id = ? AND user_id = ?').bind(result.meta.last_row_id, user.id).first();
+      const row = await db.prepare('SELECT * FROM sites WHERE id = ? AND user_id = ?').bind(result.meta.last_row_id, user.id).first<SiteRow>();
+      if (!row) throw new Error('Site insert failed');
       return json({ site: ownerSite(row) }, 201);
     }
     match = /^\/api\/sites\/([1-9]\d{0,14})(\/submit)?$/.exec(path);
@@ -183,7 +191,7 @@ export async function onRequest(context) {
       method(request, match[2] ? 'POST' : 'DELETE');
       const user = await requireUser();
       const id = parseId(match[1]);
-      const site = await db.prepare('SELECT * FROM sites WHERE id = ? AND user_id = ?').bind(id, user.id).first();
+      const site = await db.prepare('SELECT * FROM sites WHERE id = ? AND user_id = ?').bind(id, user.id).first<SiteRow>();
       if (!site) throw new ApiError(404, '申请不存在或不属于当前账号。');
       if (!match[2]) {
         await readJson(request, [], true);
@@ -202,7 +210,7 @@ export async function onRequest(context) {
         WHERE id = ? AND user_id = ? AND (status = 'rejected' OR (status = 'pending' AND submitted_at IS NULL))`)
         .bind(nowISO(), id, user.id).run();
       if (!result.meta.changes) throw new ApiError(409, '申请状态已改变，请刷新后重试。');
-      const updated = await db.prepare('SELECT * FROM sites WHERE id = ? AND user_id = ?').bind(id, user.id).first();
+      const updated = await db.prepare('SELECT * FROM sites WHERE id = ? AND user_id = ?').bind(id, user.id).first<SiteRow>();
       if (!updated) throw new ApiError(409, '申请已被删除。');
       return json({ site: ownerSite(updated) });
     }
@@ -216,7 +224,7 @@ export async function onRequest(context) {
         ? "WHERE s.status = ? AND s.submitted_at IS NOT NULL" : 'WHERE s.status = ?';
       const statement = db.prepare(`SELECT s.*, u.email FROM sites s JOIN users u ON u.id = s.user_id
         ${where} ORDER BY s.id DESC`);
-      const result = await (status === 'all' ? statement : statement.bind(status)).all();
+      const result = await (status === 'all' ? statement : statement.bind(status)).all<AdminSiteRow>();
       return json({ sites: result.results.map(adminSite) });
     }
     match = /^\/api\/admin\/sites\/([1-9]\d{0,14})\/(approve|reject)$/.exec(path);
@@ -230,7 +238,7 @@ export async function onRequest(context) {
         throw new ApiError(400, '请先人工打开网站检查悬挂代码，并明确确认 confirmed 为 true。');
       }
       const reason = action === 'reject' ? plainText(body.reason, '驳回原因', 1, 500, true) : null;
-      const site = await db.prepare('SELECT * FROM sites WHERE id = ?').bind(id).first();
+      const site = await db.prepare('SELECT * FROM sites WHERE id = ?').bind(id).first<SiteRow>();
       if (!site) throw new ApiError(404, '申请不存在。');
       if (site.status !== 'pending' || site.submitted_at === null) {
         throw new ApiError(409, '只能审核已手动提交的待审核申请。');
@@ -245,7 +253,7 @@ export async function onRequest(context) {
             reviewed_at = ?, reviewed_by = ? WHERE id = ? AND status = 'pending' AND submitted_at IS NOT NULL`)
           .bind(reason, timestamp, admin.id, id).run();
       if (!result.meta.changes) throw new ApiError(409, '申请状态已改变，请刷新后重试。');
-      const updated = await db.prepare('SELECT s.*, u.email FROM sites s JOIN users u ON u.id = s.user_id WHERE s.id = ?').bind(id).first();
+      const updated = await db.prepare('SELECT s.*, u.email FROM sites s JOIN users u ON u.id = s.user_id WHERE s.id = ?').bind(id).first<AdminSiteRow>();
       if (!updated) throw new ApiError(409, '申请已被删除。');
       return json({ site: adminSite(updated) });
     }
@@ -257,36 +265,36 @@ export async function onRequest(context) {
   }
 }
 
-function userView(row) {
+function userView(row: UserIdentityRow): UserView {
   return { id: row.id, email: row.email, name: row.name, isAdmin: row.is_admin === 1 };
 }
 
-function publicSite(row) {
+function publicSite(row: PublicSiteRow): PublicSite {
   return { id: row.id, number: row.number, domain: row.domain, url: row.url, name: row.name,
     webmasterName: row.webmaster_name, description: row.description, approvedAt: row.approved_at };
 }
 
-function ownerSite(row) {
+function ownerSite(row: SiteRow): OwnerSite {
   return { ...publicSite(row), status: row.status, createdAt: row.created_at,
     submittedAt: row.submitted_at, rejectionReason: row.rejection_reason };
 }
 
-function adminSite(row) { return { ...ownerSite(row), email: row.email }; }
+function adminSite(row: AdminSiteRow): AdminSite { return { ...ownerSite(row), email: row.email }; }
 
-function parseId(value) {
+function parseId(value: string): number {
   const id = Number(value);
   if (!Number.isSafeInteger(id) || id < 1) throw new ApiError(400, '申请编号不正确。');
   return id;
 }
 
-function validateNumber(value) {
+function validateNumber(value: unknown): string {
   if (typeof value !== 'string' || !/^2027\d{4}$/.test(value)) {
     throw new ApiError(400, '请选择 20270000 至 20279999 的八位备案号码。');
   }
   return value;
 }
 
-function validateQuery(url, keys) {
+function validateQuery(url: URL, keys: readonly string[]): void {
   for (const key of url.searchParams.keys()) {
     if (!keys.includes(key) || url.searchParams.getAll(key).length > 1) {
       throw new ApiError(400, '查询参数不正确或重复。');
@@ -294,7 +302,7 @@ function validateQuery(url, keys) {
   }
 }
 
-async function listNumbers(db, url) {
+async function listNumbers(db: D1Database, url: URL): Promise<NumbersResponse> {
   validateQuery(url, ['group', 'page']);
   const rawGroup = url.searchParams.get('group') ?? '0';
   const rawPage = url.searchParams.get('page') ?? '1';
@@ -305,7 +313,7 @@ async function listNumbers(db, url) {
   const start = 20270000 + group * 1000;
   // Availability/counts use the same D1 snapshot; all statuses reserve a number.
   const result = await db.prepare('SELECT number FROM sites WHERE number >= ? AND number <= ?')
-    .bind(String(start), String(start + 999)).all();
+    .bind(String(start), String(start + 999)).all<{ number: string }>();
   const occupied = new Set(result.results.map(row => row.number));
   const numbers = Array.from({ length: 100 }, (_, index) => {
     const number = String(start + (page - 1) * 100 + index);
@@ -314,7 +322,7 @@ async function listNumbers(db, url) {
   return { group, page, pages: 10, numbers, total: 1000, availableTotal: 1000 - occupied.size };
 }
 
-export function normalizeWebsiteURL(value) {
+export function normalizeWebsiteURL(value: unknown): WebsiteURL {
   const input = plainText(value, '网站网址', 3, 2048);
   if (/[\s\\]/u.test(input) || input.startsWith('//')) throw new ApiError(400, '网址格式不正确。');
   // Bare domain/path is accepted, but an explicitly supplied non-HTTP scheme is not.
@@ -331,7 +339,7 @@ export function normalizeWebsiteURL(value) {
   return { domain, url: parsed.href };
 }
 
-async function listPublic(db, url) {
+async function listPublic(db: D1Database, url: URL): Promise<PublicResponse> {
   validateQuery(url, ['search', 'page']);
   const search = plainText(url.searchParams.get('search') || '', '搜索内容', 0, 120);
   const rawPage = url.searchParams.get('page') ?? '1';
@@ -346,13 +354,13 @@ async function listPublic(db, url) {
       ORDER BY approved_at DESC, id DESC LIMIT ? OFFSET ?`).bind(...args, PAGE_SIZE, (page - 1) * PAGE_SIZE),
     db.prepare(`SELECT COUNT(*) AS total FROM sites WHERE ${where}`).bind(...args),
     db.prepare("SELECT COUNT(*) AS approved FROM sites WHERE status = 'approved'"),
-  ]);
+  ]) as [D1Result<PublicSiteRow>, D1Result<{ total: number }>, D1Result<{ approved: number }>];
   const total = results[1].results[0].total;
   return { sites: results[0].results.map(publicSite), total, page, pages: Math.max(1, Math.ceil(total / PAGE_SIZE)),
     stats: { approved: results[2].results[0].approved } };
 }
 
-async function readJson(request, allowed, optional = false) {
+async function readJson(request: Request, allowed: readonly string[], optional = false): Promise<JsonObject> {
   const contentType = request.headers.get('Content-Type') || '';
   if (request.body === null && optional) return {};
   if (!/^application\/json(?:\s*;.*)?$/i.test(contentType)) throw new ApiError(415, '请使用 application/json 提交数据。');
@@ -385,14 +393,14 @@ async function readJson(request, allowed, optional = false) {
     }
   }
   if (!text && optional) return {};
-  let body;
+  let body: unknown;
   try { body = JSON.parse(text); } catch { throw new ApiError(400, '提交内容不是有效 JSON。'); }
   if (!body || typeof body !== 'object' || Array.isArray(body)) throw new ApiError(400, '提交内容必须是 JSON 对象。');
   if (Object.keys(body).some((key) => !allowed.includes(key))) throw new ApiError(400, '提交内容包含不支持的字段。');
-  return body;
+  return body as JsonObject;
 }
 
-function plainText(value, label, min, max, multiline = false) {
+function plainText(value: unknown, label: string, min: number, max: number, multiline = false): string {
   if (typeof value !== 'string') throw new ApiError(400, `${label}必须是文字。`);
   const text = value.normalize('NFC').trim();
   const length = Array.from(text).length;
@@ -403,7 +411,7 @@ function plainText(value, label, min, max, multiline = false) {
   return text;
 }
 
-function validateEmail(value) {
+function validateEmail(value: unknown): string {
   const email = plainText(value, '邮箱', 5, 254).toLowerCase();
   const match = /^([a-z0-9.!#$%&'*+\/=?^_`{|}~-]+)@([a-z0-9.-]+)$/.exec(email);
   if (!match || match[1].length > 64 || match[1].startsWith('.') || match[1].endsWith('.') || match[1].includes('..')) {
@@ -413,7 +421,7 @@ function validateEmail(value) {
   return email;
 }
 
-function validatePassword(value) {
+function validatePassword(value: unknown): string {
   if (typeof value !== 'string' || Array.from(value).length < 10 || Array.from(value).length > 128 || /[\u0000-\u001f\u007f-\u009f]/.test(value)) {
     throw new ApiError(400, '密码需为 10 至 128 个字符，不能含控制字符。');
   }
@@ -421,7 +429,7 @@ function validatePassword(value) {
   return value;
 }
 
-export function normalizeDomain(value) {
+export function normalizeDomain(value: unknown): string {
   if (typeof value !== 'string') throw new ApiError(400, '域名必须是文字。');
   const input = value.trim().normalize('NFC').toLowerCase();
   if (input.length > 253 || !/^[\p{L}\p{N}\p{M}.-]+$/u.test(input) || !input.includes('.') || input.endsWith('.')) {
@@ -430,7 +438,7 @@ export function normalizeDomain(value) {
   let domain;
   try { domain = new URL(`https://${input}`).hostname; } catch { throw new ApiError(400, '域名格式不正确。'); }
   const labels = domain.split('.');
-  const tld = labels.at(-1);
+  const tld = labels.at(-1) || '';
   const reserved = new Set(['localhost', 'local', 'localdomain', 'internal', 'intranet', 'lan', 'home', 'corp', 'private', 'test', 'invalid', 'example', 'onion', 'arpa', 'alt']);
   if (domain.length > 253 || labels.length < 2
       || labels.some((label) => !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label))
@@ -441,26 +449,26 @@ export function normalizeDomain(value) {
   return domain;
 }
 
-function randomHex(bytes) {
+function randomHex(bytes: number): string {
   return hex(crypto.getRandomValues(new Uint8Array(bytes)));
 }
-function hex(bytes) { return Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join(''); }
-function unhex(value) { return Uint8Array.from(value.match(/.{2}/g), (byte) => parseInt(byte, 16)); }
-async function sha256(value) { return hex(new Uint8Array(await crypto.subtle.digest('SHA-256', encoder.encode(value)))); }
-async function hashPassword(password, salt, iterations) {
+function hex(bytes: Uint8Array): string { return Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join(''); }
+function unhex(value: string): Uint8Array<ArrayBuffer> { return Uint8Array.from(value.match(/.{2}/g) || [], (byte) => parseInt(byte, 16)); }
+async function sha256(value: string): Promise<string> { return hex(new Uint8Array(await crypto.subtle.digest('SHA-256', encoder.encode(value)))); }
+async function hashPassword(password: string, salt: string, iterations: number): Promise<string> {
   const key = await crypto.subtle.importKey('raw', encoder.encode(password), 'PBKDF2', false, ['deriveBits']);
   const result = await crypto.subtle.deriveBits({ name: 'PBKDF2', salt: unhex(salt), iterations, hash: 'SHA-256' }, key, 256);
   return hex(new Uint8Array(result));
 }
-function constantTimeEqual(a, b) {
+function constantTimeEqual(a: string, b: string): boolean {
   let diff = a.length ^ b.length;
   for (let i = 0; i < Math.max(a.length, b.length); i++) diff |= (a.charCodeAt(i) || 0) ^ (b.charCodeAt(i) || 0);
   return diff === 0;
 }
-function isUnique(error, column) {
-  return String(error?.message || error).includes(`UNIQUE constraint failed: ${column}`);
+function isUnique(error: unknown, column: string): boolean {
+  return String(error instanceof Error ? error.message : error).includes(`UNIQUE constraint failed: ${column}`);
 }
-function readSessionToken(request) {
+function readSessionToken(request: Request): string | null {
   const cookie = request.headers.get('Cookie') || '';
   // The non-prefixed cookie is only used for loopback HTTP development.
   const cookieName = cookieSettings(request).name;
@@ -469,19 +477,19 @@ function readSessionToken(request) {
   const value = tokens[0].slice(cookieName.length + 1);
   return /^[0-9a-f]{64}$/.test(value) ? value : null;
 }
-function cookieSettings(request) {
+function cookieSettings(request: Request): { name: string; secure: boolean } {
   const url = new URL(request.url);
   const localHTTP = url.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
   return { name: localHTTP ? 'xingyu_session' : COOKIE, secure: !localHTTP };
 }
-function sessionCookie(token, request, clear = false) {
+function sessionCookie(token: string, request: Request, clear = false): string {
   const { name, secure } = cookieSettings(request);
   return `${name}=${token}; Path=/; HttpOnly${secure ? '; Secure' : ''}; SameSite=Strict; Max-Age=${clear ? 0 : SESSION_SECONDS}${clear ? '; Expires=Thu, 01 Jan 1970 00:00:00 GMT' : ''}`;
 }
-async function sessionUser(db, request) {
+async function sessionUser(db: D1Database, request: Request): Promise<UserView | null> {
   const token = readSessionToken(request);
   if (!token) return null;
   const row = await db.prepare(`SELECT u.id, u.email, u.name, u.is_admin FROM sessions s JOIN users u ON u.id = s.user_id
-    WHERE s.token_hash = ? AND s.expires_at > ?`).bind(await sha256(token), nowSeconds()).first();
+    WHERE s.token_hash = ? AND s.expires_at > ?`).bind(await sha256(token), nowSeconds()).first<UserIdentityRow>();
   return row ? userView(row) : null;
 }

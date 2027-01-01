@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import worker from '../src/index.js';
+import worker from '../src/index.ts';
 import { D1Mock } from './d1-mock.mjs';
 const ORIGIN = 'https://xingyu.example.com';
 const PASSWORD = 'Worker-test-password';
@@ -22,7 +22,11 @@ test('Workers 首页和静态资源走 ASSETS，不要求 D1 或调用外网', a
     const response = await call(undefined, path, { ASSETS });
     assert.equal(response.status, 200);
     assert.equal(response.headers.get('X-Test-Asset'), 'true');
-    assert.equal(await response.text(), path);
+    assert.equal(await response.text(), path === '/' ? '/index.html' : path);
+    if (path === '/') {
+      assert.equal(response.headers.get('Content-Type'), 'text/html; charset=utf-8');
+      assert.equal(response.headers.get('Content-Disposition'), null);
+    }
   }
   assert.equal(calls, 4);
 });
@@ -94,4 +98,55 @@ test('缺少数据库的详情页是明确服务错误，不显示伪造通过�
   const response = await call(undefined, '/20271234.html');
   assert.equal(response.status, 503);
   assert.match(await response.text(), /服务暂不可用/);
+});
+
+// Cloudflare html_handling:none serves exact asset paths; unlike the old local
+// ASSETS mock it does not automatically rewrite / to /index.html.
+test('首页显式请求 index.html，修正 HTML 类型与下载响应头并保留查询', async () => {
+  const html = '<!doctype html><html><title>星屿备案</title><body>首页</body></html>';
+  let requested;
+  const ASSETS = { fetch: async request => {
+    requested = new URL(request.url);
+    if (requested.pathname !== '/index.html') return new Response(null, { status: 404 });
+    return new Response(request.method === 'HEAD' ? null : html, { headers: {
+      'Content-Type': 'application/octet-stream', 'Content-Disposition': 'attachment; filename="download"',
+      'Cache-Control': 'public, max-age=86400', ETag: '"example"',
+    } });
+  } };
+  const response = await call(undefined, '/?search=20271234', { ASSETS });
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('Content-Type'), 'text/html; charset=utf-8');
+  assert.equal(response.headers.get('Content-Disposition'), null);
+  assert.equal(response.headers.get('Cache-Control'), 'no-cache');
+  assert.equal(response.headers.get('ETag'), '"example"');
+  assert.equal(requested.pathname, '/index.html');
+  assert.equal(requested.searchParams.get('search'), '20271234');
+  assert.equal(await response.text(), html);
+  const head = await call(undefined, '/', { method: 'HEAD', ASSETS });
+  assert.equal(head.status, 200);
+  assert.equal(head.headers.get('Content-Type'), 'text/html; charset=utf-8');
+  assert.equal(await head.text(), '');
+});
+
+test('首页资源缺失或绑定异常时返回可读 HTML 错误，不再返回空下载', async () => {
+  for (const ASSETS of [undefined, { fetch: async () => new Response(null, { status: 404 }) }, { fetch: async () => { throw new Error('private upstream detail'); } }]) {
+    const response = await call(undefined, '/', { ASSETS });
+    assert.equal(response.status, 503);
+    assert.equal(response.headers.get('Content-Type'), 'text/html; charset=utf-8');
+    assert.equal(response.headers.get('Content-Disposition'), null);
+    const body = await response.text();
+    assert.match(body, /首页资源暂不可用/);
+    assert.equal(body.includes('private upstream detail'), false);
+  }
+});
+
+test('首页不接受写入方法，静态找不到页面仍为404不伪造首页', async () => {
+  let requests = 0;
+  const ASSETS = { fetch: async () => { requests++; return new Response(null, { status: 404 }); } };
+  const post = await call(undefined, '/', { method: 'POST', body: {}, ASSETS });
+  assert.equal(post.status, 405);
+  assert.equal(post.headers.get('Allow'), 'GET, HEAD');
+  assert.equal(requests, 0);
+  const notFound = await call(undefined, '/does-not-exist', { ASSETS });
+  assert.equal(notFound.status, 404);
 });

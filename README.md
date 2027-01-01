@@ -13,12 +13,13 @@
 - 编号详情页为 `/<8位号码>.html`，支持直接访问；首页支持域名、站点名称与编号查询。
 - 邮箱/昵称/密码注册登录，私有控制台；空数据库第一个成功注册者自动为管理员，后续为普通用户。
 - **Cloudflare Workers + D1 + Static Assets**，不再部署到 Pages。用户、哈希会话、申请、审核状态均存在 D1，**不需要 KV**，没有虚构的示例备案。
+- **TypeScript 前后端**：`src/index.ts` 是 Worker 入口，`src/api.ts` 实现接口，`src/types.ts` 定义类型，`src/client/app.ts` 编译成浏览器可执行的 `public/app.js`；两份严格 `tsconfig` 分开检查 Worker 与 DOM。
 
 ## GitHub Actions 自动部署 Workers（推荐）
 
 已配置 [`.github/workflows/ci.yml`](.github/workflows/ci.yml)：
 
-- 推送 `main` → 安装依赖 → 全部测试 → 构建 → Worker dry-run 打包 → 部署正式 Worker。
+- 推送 `main` → 安装依赖 → **TypeScript 严格类型检查** → 全部测试 → 构建 → Worker dry-run 打包 → 部署正式 Worker。
 - Pull Request **仅测试，不读取部署凭据、不部署**。
 - 支持 **Actions → Test and Deploy Workers → Run workflow** 手动发布 `main`，添加 Secrets 后不必再改代码。
 - 正式部署串行运行，不中途取消；旧提交不会在更新提交后重新覆盖生产。
@@ -69,7 +70,7 @@ Cloudflare **Workers & Pages → Create application → Import a repository / Co
 
 `D1_DATABASE_ID` 是资源标识，不是 API 密钥。部署命令先把此 ID 写入 `wrangler.jsonc`，再执行 `wrangler deploy`；也可以直接把仓库配置中全零 `database_id` 改成真实 ID。Cloudflare Git 集成所需构建授权由你在控制台提供，不要把 API 密钥提交仓库。
 
-配置会建立 D1 绑定 **`DB`** 和静态资源绑定 **`ASSETS`**。`src/index.js` 是 Worker 入口，`public` 是静态资源目录；**Workers 不填写 Pages 的 output directory 或 preset。**`/api/*` 和 `/2027*.html` 先走 Worker，其他静态页面直接由 Static Assets 返回。无需 KV/R2，也无需外部服务。
+配置会建立 D1 绑定 **`DB`** 和静态资源绑定 **`ASSETS`**。`src/index.ts` 是 Worker 入口，`public` 是静态资源目录；**Workers 不填写 Pages 的 output directory 或 preset。**`/`、`/api/*` 和 `/2027*.html` 先走 Worker，其他静态文件直接由 Static Assets 返回。首页显式从 `ASSETS` 读取 `/index.html`，并返回 `text/html; charset=utf-8`；编号页仍保留精确的 `.html` 地址。无需 KV/R2，也无需外部服务。
 
 若网站已建立绑定但提示数据库结构问题，请确认迁移 0002 已执行。使用自定义域名后，申请者复制的悬挂链接会自动采用访问网站的真实域名。
 
@@ -112,12 +113,15 @@ WHERE id = (SELECT MIN(id) FROM users)
 
 ```sh
 npm ci
+npm run typecheck
 npm test
 npm run build
 npm run dev
 ```
 
 `npm run dev` 在 `http://localhost:8788` 启动静态页面和真实接口，使用 Node 内置 SQLite 创建 `local.sqlite`，不需要 Cloudflare 账号。此服务仅用于开发，不是生产运行方式或完整的 Cloudflare 运行时仿真。可通过 `PORT` 与 `LOCAL_DB` 调整端口和本地数据库路径，数据库不会提交到 Git。
+
+本地测试／开发先把同一份 TypeScript Worker 编译到未提交的 `.cache/worker`，避免依赖 Node 是否内置 TS 支持，也避免每个测试进程重复加载编译器。此缓存准备只做 emit；**`npm run typecheck`、`npm run build` 和 Actions 始终分别执行严格类型检查**，生产由 Wrangler 编译 `src/index.ts`，不会部署缓存或保留另一份 JS 后端。
 
 也可以在支持 workerd 的常规电脑上运行：
 
@@ -135,6 +139,24 @@ npm run deploy
 ```
 
 `npm run deploy:check` 只做 dry-run 打包，不部署、不修改云端资源。GitHub CI 会自动运行全部测试、构建和 Worker dry-run。
+
+## 故障排查
+
+### Safari 打开首页出现下载提示
+
+旧配置使用 `html_handling: "none"` 却把 `/` 原样交给 Static Assets，因此 `/index.html` 正常但 `/` 可能返回无 Content-Type 的空 404，被 Safari 当作下载。TypeScript 版本已修正：根路由先走 Worker、显式读取 `index.html`、返回 HTML Content-Type、移除附件下载响应头。请部署最新提交后刷新；不要仅修改浏览器缓存或把 TS 源码作为静态文件上传。
+
+### 页面显示了，但号码表／申请接口 500
+
+先打开 **`/api/health`**，它只读取数据库连接和表字段元数据，不读取用户资料、写数据或自动迁移：
+
+- `database: "missing"`：缺少 D1 绑定，检查 `DB`。
+- `schema: "empty"`：数据库未初始化，依次执行 `0001.sql`、`0002.sql`。
+- `schema: "outdated"`：有旧版或不完整表结构；先检查当前字段与已执行的迁移，确认缺少 `0002` 后再执行，**不要重复执行已完成的重建迁移或清空数据库**。
+- `database: "unavailable"`：D1 绑定／服务查询失败，检查 Cloudflare 日志与绑定。
+- `ok: true, schema: "current"`：基本结构准备好，再查看具体接口的错误。
+
+线上 API 失败和首页路由是两件事；重新部署修复首页不会替你初始化数据库。旧库升级前先备份，现有账号／会话／申请可保留。`public/app.js` 是构建生成文件，修改前端请改 `src/client/app.ts`，再执行 build。
 
 ## 安全与当前边界
 
